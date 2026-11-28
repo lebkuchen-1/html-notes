@@ -125,6 +125,21 @@ export const IconEllipse = (p: IconProps) => (
   </svg>
 );
 
+export const IconTriangle = (p: IconProps) => (
+  <svg {...baseProps(p.size)} class={p.class}>
+    <path d="M12 4.5 20.5 19H3.5Z" />
+  </svg>
+);
+
+export const IconAutoShape = (p: IconProps) => (
+  <svg {...baseProps(p.size)} class={p.class}>
+    <path d="M8.2 10.5 12 4l3.8 6.5Z" />
+    <rect x="3.5" y="13.5" width="6.5" height="6.5" rx="1.2" />
+    <circle cx="16.8" cy="16.8" r="3.4" />
+    <path d="M19.5 4.2v3M18 5.7h3" stroke-width="1.6" />
+  </svg>
+);
+
 export const IconUndo = (p: IconProps) => (
   <svg {...baseProps(p.size)} class={p.class}>
     <path d="M9 14 4 9l5-5" />

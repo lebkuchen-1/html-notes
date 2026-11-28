@@ -814,6 +814,9 @@ export function normalizeNoteSettings(raw: unknown): Partial<NoteLocalSettings> 
   if (typeof obj.pressureSensitivity === 'boolean') {
     out.pressureSensitivity = obj.pressureSensitivity;
   }
+  if (typeof obj.drawAndHoldShapes === 'boolean') {
+    out.drawAndHoldShapes = obj.drawAndHoldShapes;
+  }
   if (typeof obj.stylusOnly === 'boolean') {
     out.stylusOnly = obj.stylusOnly;
   }

@@ -69,6 +69,18 @@ import {
 } from '../utils/ruler';
 import { LaserPointerEngine } from '../utils/laserPointer';
 import {
+  buildDragTrianglePoints,
+  collectShapeSnapAnchors,
+  createSnappedShapeSession,
+  drawSnapAnchorIndicator,
+  findNearestShapeSnap,
+  recognizeFreehandShape,
+  renderSnappedShapePreview,
+  updateSnappedShapeSession,
+  type Pt2D,
+  type SnappedShapeSession,
+} from '../utils/shapeRecognizer';
+import {
   CanvasLassoOverlay,
   type LassoResizeCorner,
 } from './CanvasLassoOverlay';
@@ -139,6 +151,9 @@ interface CanvasPageSheetProps {
   highlighterColor: string;
   penWidth: number;
   shapeWidth: number;
+  shapeFill: boolean;
+  shapeSnapToOthers: boolean;
+  drawAndHoldShapes: boolean;
   highlighterWidth: number;
   eraserSize: number;
   laserMode: LaserMode;
@@ -218,6 +233,15 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
   let lastPointerEventWallTime = 0;
   let activeStroke: Stroke | null = null;
   let activeStabilizer: StrokeStabilizer | null = null;
+  let isAutoShapeStroke = false;
+  let isTriangleDragStroke = false;
+  let triangleDragStart: Pt2D | null = null;
+  let holdShapeTimerId: number | null = null;
+  let holdAnchorPt: Pt2D | null = null;
+  let drawnPathLength = 0;
+  let snappedShapeSession: SnappedShapeSession | null = null;
+  let cachedShapeSnapAnchors: Pt2D[] = [];
+  let dragSnapIndicator: Pt2D | null = null;
   let activeRulerLock: RulerStrokeLock | null = null;
   let rulerMinAlong = 0;
   let rulerMaxAlong = 0;
@@ -429,6 +453,7 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
       pendingLiveClearAfterBaseRender = false;
       if (
         !activeStroke &&
+        !snappedShapeSession &&
         !isLassoDrawing &&
         !lassoTransform() &&
         !laserEngine.hasDrawable()
@@ -455,6 +480,28 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
     const ctx = getLiveCtx();
     if (!ctx) return;
     const renderScale = targetW / p.width;
+    const invCssScale = 1 / Math.max(0.45, cssSize().scale);
+
+    // GoodNotes-style snapped geometric shape live preview (while holding & adjusting!)
+    if (snappedShapeSession) {
+      ctx.clearRect(0, 0, targetW, targetH);
+      ctx.save();
+      ctx.scale(renderScale, renderScale);
+      const keepPulse = renderSnappedShapePreview(
+        ctx,
+        snappedShapeSession,
+        p.paperConfig,
+        props.store.theme(),
+        invCssScale,
+        performance.now(),
+        6
+      );
+      ctx.restore();
+      if (keepPulse) {
+        scheduleLiveRender();
+      }
+      return;
+    }
 
     // Fast path: Incremental O(1) pen rendering (never clears or redraws prior segments!)
     if (activeStroke && activeStroke.tool === 'pen') {
@@ -485,7 +532,7 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
       const dark = isPaperDark(p.paperConfig, props.store.theme());
       ctx.save();
       ctx.scale(renderScale, renderScale);
-      drawLassoPath(ctx, lassoPoints, 1 / Math.max(0.45, cssSize().scale), dark);
+      drawLassoPath(ctx, lassoPoints, invCssScale, dark);
       ctx.restore();
       return;
     }
@@ -499,8 +546,8 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
       ctx.scale(renderScale, renderScale);
       ctx.fillStyle = 'rgba(79, 70, 229, 0.24)';
       ctx.strokeStyle = '#4f46e5';
-      ctx.lineWidth = 2 / Math.max(0.45, cssSize().scale);
-      ctx.setLineDash([6 / Math.max(0.45, cssSize().scale), 4 / Math.max(0.45, cssSize().scale)]);
+      ctx.lineWidth = 2 * invCssScale;
+      ctx.setLineDash([6 * invCssScale, 4 * invCssScale]);
       ctx.beginPath();
       ctx.roundRect(rx, ry, Math.max(2, rw), Math.max(2, rh), 6);
       ctx.fill();
@@ -523,6 +570,9 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
       ctx.save();
       ctx.scale(renderScale, renderScale);
       drawStroke(ctx, activeStroke, p.paperConfig, props.store.theme());
+      if (dragSnapIndicator) {
+        drawSnapAnchorIndicator(ctx, dragSnapIndicator, invCssScale);
+      }
       ctx.restore();
       return;
     }
@@ -613,7 +663,58 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
     }
   });
 
+  const clearHoldShapeTimer = () => {
+    if (holdShapeTimerId !== null) {
+      window.clearTimeout(holdShapeTimerId);
+      holdShapeTimerId = null;
+    }
+  };
+
+  const getSnapRadiusLogical = () =>
+    props.shapeSnapToOthers ? 13 / Math.max(0.45, cssSize().scale) : 0;
+
+  const armHoldShapeTimer = () => {
+    clearHoldShapeTimer();
+    if (
+      activePointerId === null ||
+      !activeStroke ||
+      snappedShapeSession ||
+      activeRulerLock ||
+      drawnPathLength < 22
+    ) {
+      return;
+    }
+    if (!isAutoShapeStroke && !props.drawAndHoldShapes) return;
+    if (activeStroke.tool !== 'pen' && activeStroke.tool !== 'highlighter') return;
+
+    const delayMs = isAutoShapeStroke ? 370 : 450;
+    holdShapeTimerId = window.setTimeout(() => {
+      holdShapeTimerId = null;
+      if (activePointerId === null || !activeStroke || snappedShapeSession) return;
+      const p = page();
+      if (!p) return;
+
+      const recognized = recognizeFreehandShape(activeStroke, {
+        filled: props.shapeFill,
+        isHighlighter: activeStroke.tool === 'highlighter',
+        mode: isAutoShapeStroke ? 'auto' : 'hold',
+        existingStrokes: p.strokes,
+        snapRadius: getSnapRadiusLogical(),
+      });
+      if (!recognized) return;
+
+      const cursorPt = lastPoint ?? activeStroke.points[activeStroke.points.length - 1];
+      snappedShapeSession = createSnappedShapeSession(recognized, cursorPt);
+      cachedShapeSnapAnchors = props.shapeSnapToOthers
+        ? collectShapeSnapAnchors(p.strokes)
+        : [];
+      penLiveState = createIncrementalPenState();
+      scheduleLiveRender();
+    }, delayMs);
+  };
+
   onCleanup(() => {
+    clearHoldShapeTimer();
     if (baseRafId !== null) cancelAnimationFrame(baseRafId);
     if (liveRafId !== null) cancelAnimationFrame(liveRafId);
     laserEngine.clear();
@@ -717,6 +818,7 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
   };
 
   const abortCurrentInteraction = () => {
+    clearHoldShapeTimer();
     if (activePointerId !== null && liveCanvasRef?.hasPointerCapture(activePointerId)) {
       try {
         liveCanvasRef.releasePointerCapture(activePointerId);
@@ -729,6 +831,14 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
     activePointerType = null;
     activeStroke = null;
     activeStabilizer = null;
+    isAutoShapeStroke = false;
+    isTriangleDragStroke = false;
+    triangleDragStart = null;
+    holdAnchorPt = null;
+    drawnPathLength = 0;
+    snappedShapeSession = null;
+    cachedShapeSnapAnchors = [];
+    dragSnapIndicator = null;
     if (activeRulerLock) {
       activeRulerLock = null;
       props.rulerAdapter?.releaseLock();
@@ -748,6 +858,7 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
   };
 
   const finalizeCurrentInteraction = (cancelled = false, isTouch = false) => {
+    clearHoldShapeTimer();
     const pointerIdToRelease = activePointerId;
     if (pointerIdToRelease !== null && liveCanvasRef?.hasPointerCapture(pointerIdToRelease)) {
       try {
@@ -761,6 +872,10 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
     activePointerId = null;
     activePointerType = null;
     lastPoint = null;
+    holdAnchorPt = null;
+    drawnPathLength = 0;
+    cachedShapeSnapAnchors = [];
+    dragSnapIndicator = null;
     if (activeRulerLock) {
       activeRulerLock = null;
       props.rulerAdapter?.releaseLock();
@@ -886,11 +1001,37 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
       return;
     }
 
+    if (snappedShapeSession) {
+      const session = snappedShapeSession;
+      snappedShapeSession = null;
+      activeStroke = null;
+      activeStabilizer = null;
+      isAutoShapeStroke = false;
+      isTriangleDragStroke = false;
+      triangleDragStart = null;
+      penLiveState = createIncrementalPenState();
+
+      const shouldDiscard = cancelled && !wasPen;
+      if (!shouldDiscard) {
+        const compacted = optimizeStroke(session.currentStroke);
+        pendingLiveClearAfterBaseRender = true;
+        props.store.addStroke(compacted, props.pageId);
+      } else {
+        clearLiveCanvas();
+      }
+      return;
+    }
+
     if (activeStroke) {
       const finished = activeStroke;
       const stabilizer = activeStabilizer;
+      const wasAutoShape = isAutoShapeStroke;
+      const wasTriangleDrag = isTriangleDragStroke;
       activeStroke = null;
       activeStabilizer = null;
+      isAutoShapeStroke = false;
+      isTriangleDragStroke = false;
+      triangleDragStart = null;
       penLiveState = createIncrementalPenState();
 
       // On iPadOS Safari, if a genuine pen stroke gets pointercancel after already drawing points,
@@ -898,12 +1039,28 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
       const shouldDiscard = cancelled && !wasPen;
       const isShape =
         finished.tool !== 'pen' && finished.tool !== 'highlighter';
+      const minPoints = wasTriangleDrag ? 3 : isShape ? 2 : 1;
 
-      if (!shouldDiscard && (!isShape || finished.points.length >= 2)) {
+      if (!shouldDiscard && finished.points.length >= minPoints) {
         if (stabilizer && (finished.tool === 'pen' || finished.tool === 'highlighter')) {
           finished.points = stabilizer.finalize(finished.points);
         }
-        const compacted = optimizeStroke(finished);
+
+        let toCommit = finished;
+        if (wasAutoShape) {
+          const p = page();
+          const recognized = recognizeFreehandShape(finished, {
+            filled: props.shapeFill,
+            mode: 'auto',
+            existingStrokes: p?.strokes,
+            snapRadius: getSnapRadiusLogical(),
+          });
+          if (recognized) {
+            toCommit = recognized.stroke;
+          }
+        }
+
+        const compacted = optimizeStroke(toCommit);
         pendingLiveClearAfterBaseRender = true;
         props.store.addStroke(compacted, props.pageId);
       } else {
@@ -911,6 +1068,9 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
       }
     } else {
       activeStabilizer = null;
+      isAutoShapeStroke = false;
+      isTriangleDragStroke = false;
+      triangleDragStart = null;
     }
   };
 
@@ -1099,6 +1259,8 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
     const currentTool = isStylusEraser ? 'eraser' : props.tool;
     const isHighlighter = currentTool === 'highlighter';
     const isPen = currentTool === 'pen';
+    const isAutoShape = currentTool === 'auto-shape';
+    const isTriangleDrag = currentTool === 'triangle';
     const isRulerGuideable = isPen || isHighlighter;
 
     let startOverrideClient: { clientX: number; clientY: number } | undefined;
@@ -1119,9 +1281,9 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
       }
     }
 
-    const useStabilizer = (isPen || isHighlighter) && !activeRulerLock;
+    const useStabilizer = (isPen || isHighlighter || isAutoShape) && !activeRulerLock;
     activeStabilizer = useStabilizer
-      ? new StrokeStabilizer(isHighlighter ? 'light' : props.stabilization)
+      ? new StrokeStabilizer(isHighlighter || isAutoShape ? 'light' : props.stabilization)
       : null;
 
     const rawPt = toLogicalPoint(e, e.pointerType, startEvTime, startOverrideClient);
@@ -1182,11 +1344,58 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
 
     if (currentTool === 'text' || currentTool === 'scribble' || currentTool === 'select') return;
 
+    clearHoldShapeTimer();
+    snappedShapeSession = null;
+    isAutoShapeStroke = isAutoShape;
+    isTriangleDragStroke = isTriangleDrag;
+    triangleDragStart = null;
+    drawnPathLength = 0;
+    holdAnchorPt = { x: rawPt.x, y: rawPt.y };
+    dragSnapIndicator = null;
+
+    const isClassicDragShape =
+      currentTool === 'line' ||
+      currentTool === 'arrow' ||
+      currentTool === 'rect' ||
+      currentTool === 'ellipse' ||
+      isTriangleDrag;
+
+    cachedShapeSnapAnchors =
+      isClassicDragShape && props.shapeSnapToOthers
+        ? collectShapeSnapAnchors(p.strokes)
+        : [];
+
+    let startPoint = pt;
+    if (isClassicDragShape && cachedShapeSnapAnchors.length > 0) {
+      const snappedStart = findNearestShapeSnap(
+        rawPt,
+        cachedShapeSnapAnchors,
+        getSnapRadiusLogical()
+      );
+      if (snappedStart) {
+        startPoint = { ...pt, x: snappedStart.x, y: snappedStart.y };
+        dragSnapIndicator = snappedStart;
+      }
+    }
+
+    if (isTriangleDrag) {
+      triangleDragStart = { x: startPoint.x, y: startPoint.y };
+    }
+
+    const strokeTool = isAutoShape
+      ? 'pen'
+      : isTriangleDrag
+        ? 'polygon'
+        : currentTool;
+    const isFilledClassic =
+      props.shapeFill &&
+      (currentTool === 'rect' || currentTool === 'ellipse' || isTriangleDrag);
+
     penLiveState = createIncrementalPenState();
     pendingLiveClearAfterBaseRender = false;
     activeStroke = {
       id: generateId(),
-      tool: currentTool,
+      tool: strokeTool,
       ...(isPen
         ? {
             penStyle: props.penStyle,
@@ -1202,7 +1411,11 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
                 }
               : {}),
           }
-        : {}),
+        : isAutoShape
+          ? { penStyle: 'ballpoint' as const }
+          : {}),
+      ...(isTriangleDrag ? { closed: true } : {}),
+      ...(isFilledClassic ? { filled: true } : {}),
       color: isHighlighter ? props.highlighterColor : props.penColor,
       width: isHighlighter
         ? props.highlighterWidth
@@ -1210,7 +1423,7 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
           ? props.penWidth
           : props.shapeWidth,
       opacity: isHighlighter ? 0.38 : 1,
-      points: [pt],
+      points: [startPoint],
     };
     scheduleLiveRender();
   };
@@ -1317,6 +1530,17 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
         continue;
       }
 
+      if (snappedShapeSession) {
+        updateSnappedShapeSession(
+          snappedShapeSession,
+          rawPt,
+          cachedShapeSnapAnchors,
+          getSnapRadiusLogical()
+        );
+        lastPoint = rawPt;
+        continue;
+      }
+
       if (!activeStroke) continue;
 
       if (activeStroke.tool === 'pen' || activeStroke.tool === 'highlighter') {
@@ -1324,20 +1548,69 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
           ? activeStabilizer.filter(rawPt, evTime)
           : rawPt;
         const minDist = activeStabilizer?.minSpacing ?? 1.1;
-        if (
-          !lastPoint ||
-          Math.hypot(pt.x - lastPoint.x, pt.y - lastPoint.y) >= minDist
-        ) {
+        const stepDist = lastPoint ? Math.hypot(pt.x - lastPoint.x, pt.y - lastPoint.y) : minDist;
+        if (!lastPoint || stepDist >= minDist) {
           activeStroke.points.push(pt);
+          if (lastPoint) drawnPathLength += stepDist;
           lastPoint = pt;
         }
-      } else {
-        if (activeStroke.points.length === 1) {
-          activeStroke.points.push(rawPt);
-        } else {
-          activeStroke.points[1] = rawPt;
+
+        // GoodNotes-style Draw & Hold: ignore Apple Pencil micro-jitter (< 6.5 CSS px) so holding still reliably triggers!
+        if ((isAutoShapeStroke || props.drawAndHoldShapes) && !activeRulerLock) {
+          const cssMove = holdAnchorPt
+            ? Math.hypot(rawPt.x - holdAnchorPt.x, rawPt.y - holdAnchorPt.y) * cssSize().scale
+            : Infinity;
+          if (cssMove > 6.5) {
+            holdAnchorPt = { x: rawPt.x, y: rawPt.y };
+            armHoldShapeTimer();
+          } else if (holdShapeTimerId === null && drawnPathLength >= 22) {
+            armHoldShapeTimer();
+          }
         }
-        lastPoint = rawPt;
+      } else {
+        let targetPt = rawPt;
+        dragSnapIndicator = null;
+        if (cachedShapeSnapAnchors.length > 0) {
+          const snapped = findNearestShapeSnap(
+            rawPt,
+            cachedShapeSnapAnchors,
+            getSnapRadiusLogical()
+          );
+          if (snapped) {
+            targetPt = { ...rawPt, x: snapped.x, y: snapped.y };
+            dragSnapIndicator = snapped;
+          }
+        }
+
+        if (isTriangleDragStroke && triangleDragStart) {
+          activeStroke.points = buildDragTrianglePoints(triangleDragStart, targetPt);
+        } else {
+          if (
+            !dragSnapIndicator &&
+            e.shiftKey &&
+            (activeStroke.tool === 'line' || activeStroke.tool === 'arrow') &&
+            activeStroke.points.length >= 1
+          ) {
+            const st = activeStroke.points[0];
+            const dx = targetPt.x - st.x;
+            const dy = targetPt.y - st.y;
+            const len = Math.hypot(dx, dy);
+            if (len > 4) {
+              const snapAng = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+              targetPt = {
+                ...targetPt,
+                x: st.x + Math.cos(snapAng) * len,
+                y: st.y + Math.sin(snapAng) * len,
+              };
+            }
+          }
+          if (activeStroke.points.length === 1) {
+            activeStroke.points.push(targetPt);
+          } else {
+            activeStroke.points[1] = targetPt;
+          }
+        }
+        lastPoint = targetPt;
       }
     }
 

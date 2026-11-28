@@ -189,20 +189,69 @@ function isStrokeSelectedByLasso(
     const cy = (start.y + end.y) / 2;
     const rx = Math.abs(end.x - start.x) / 2;
     const ry = Math.abs(end.y - start.y) / 2;
+    const rotRad = ((stroke.shapeRotation ?? 0) * Math.PI) / 180;
+    const cosR = Math.cos(rotRad);
+    const sinR = Math.sin(rotRad);
     if (isPointInPolygon({ x: cx, y: cy }, polygon)) return true;
 
     let hits = 0;
     const total = 12;
     for (let i = 0; i < total; i++) {
       const a = (i / total) * Math.PI * 2;
+      const lx = Math.cos(a) * rx;
+      const ly = Math.sin(a) * ry;
       if (
         isPointInPolygon(
-          { x: cx + Math.cos(a) * rx, y: cy + Math.sin(a) * ry },
+          { x: cx + lx * cosR - ly * sinR, y: cy + lx * sinR + ly * cosR },
           polygon
         )
       ) {
         hits++;
       }
+    }
+    return hits >= 4;
+  }
+
+  if (stroke.tool === 'polygon' && pts.length >= 2) {
+    const isClosed = stroke.closed !== false && pts.length >= 3;
+    if (isClosed) {
+      let cx = 0;
+      let cy = 0;
+      for (const p of pts) {
+        cx += p.x;
+        cy += p.y;
+      }
+      if (isPointInPolygon({ x: cx / pts.length, y: cy / pts.length }, polygon)) {
+        return true;
+      }
+    }
+    const samples: LassoPoint[] = [];
+    for (let i = 0; i < pts.length; i++) {
+      samples.push({ x: pts[i].x, y: pts[i].y });
+      const next = i + 1 < pts.length ? pts[i + 1] : isClosed ? pts[0] : null;
+      if (next) {
+        samples.push({ x: (pts[i].x + next.x) / 2, y: (pts[i].y + next.y) / 2 });
+      }
+    }
+    let hits = 0;
+    for (const s of samples) {
+      if (isPointInPolygon(s, polygon)) hits++;
+    }
+    return hits >= Math.max(2, Math.ceil(samples.length * 0.35));
+  }
+
+  if (stroke.tool === 'curve' && pts.length >= 3) {
+    const p0 = pts[0];
+    const p1 = pts[1];
+    const p2 = pts[2];
+    const total = 11;
+    let hits = 0;
+    for (let i = 0; i < total; i++) {
+      const t = i / (total - 1);
+      const omt = 1 - t;
+      const x = omt * omt * p0.x + 2 * omt * t * p1.x + t * t * p2.x;
+      const y = omt * omt * p0.y + 2 * omt * t * p1.y + t * t * p2.y;
+      if (isPointInPolygon({ x, y }, polygon)) hits++;
     }
     return hits >= 4;
   }

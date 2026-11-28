@@ -266,16 +266,26 @@ function drawShapeStroke(
   stroke: Stroke,
   color: string
 ) {
-  if (stroke.points.length < 2) return;
-  const start = stroke.points[0];
-  const end = stroke.points[stroke.points.length - 1];
+  const pts = stroke.points;
+  if (pts.length < 2) return;
+  const start = pts[0];
+  const end = pts[pts.length - 1];
 
   ctx.save();
   ctx.globalAlpha = stroke.opacity;
   ctx.strokeStyle = color;
+  ctx.fillStyle = color;
   ctx.lineWidth = stroke.width;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
+
+  const fillSoft = () => {
+    if (!stroke.filled) return;
+    ctx.save();
+    ctx.globalAlpha = stroke.opacity * 0.16;
+    ctx.fill();
+    ctx.restore();
+  };
 
   if (stroke.tool === 'line') {
     ctx.beginPath();
@@ -315,14 +325,38 @@ function drawShapeStroke(
     const h = Math.abs(end.y - start.y);
     ctx.beginPath();
     ctx.roundRect(x, y, w, h, Math.min(8, w * 0.1, h * 0.1));
+    fillSoft();
     ctx.stroke();
   } else if (stroke.tool === 'ellipse') {
     const cx = (start.x + end.x) / 2;
     const cy = (start.y + end.y) / 2;
     const rx = Math.abs(end.x - start.x) / 2;
     const ry = Math.abs(end.y - start.y) / 2;
+    const rotRad = ((stroke.shapeRotation ?? 0) * Math.PI) / 180;
     ctx.beginPath();
-    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, cy, rx, ry, rotRad, 0, Math.PI * 2);
+    fillSoft();
+    ctx.stroke();
+  } else if (stroke.tool === 'polygon') {
+    const isClosed = stroke.closed !== false;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) {
+      ctx.lineTo(pts[i].x, pts[i].y);
+    }
+    if (isClosed && pts.length >= 3) {
+      ctx.closePath();
+      fillSoft();
+    }
+    ctx.stroke();
+  } else if (stroke.tool === 'curve') {
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    if (pts.length >= 3) {
+      ctx.quadraticCurveTo(pts[1].x, pts[1].y, pts[2].x, pts[2].y);
+    } else {
+      ctx.lineTo(end.x, end.y);
+    }
     ctx.stroke();
   }
 
@@ -642,12 +676,67 @@ export function isPointHittingStroke(
     const cy = (start.y + end.y) / 2;
     const rx = Math.max(1, Math.abs(end.x - start.x) / 2);
     const ry = Math.max(1, Math.abs(end.y - start.y) / 2);
-    const nx = (point.x - cx) / rx;
-    const ny = (point.y - cy) / ry;
+    const rotRad = ((stroke.shapeRotation ?? 0) * Math.PI) / 180;
+    const dx = point.x - cx;
+    const dy = point.y - cy;
+    const cos = Math.cos(-rotRad);
+    const sin = Math.sin(-rotRad);
+    const lx = dx * cos - dy * sin;
+    const ly = dx * sin + dy * cos;
+    const nx = lx / rx;
+    const ny = ly / ry;
     const dist = Math.hypot(nx, ny);
     const avgR = (rx + ry) / 2;
     const radialDist = Math.abs(dist - 1) * avgR;
     return radialDist <= threshold;
+  }
+
+  if (stroke.tool === 'polygon' && pts.length >= 2) {
+    for (let i = 1; i < pts.length; i++) {
+      if (
+        pointToSegmentDistSq(
+          point.x,
+          point.y,
+          pts[i - 1].x,
+          pts[i - 1].y,
+          pts[i].x,
+          pts[i].y
+        ) <= thresholdSq
+      ) {
+        return true;
+      }
+    }
+    if (stroke.closed !== false && pts.length >= 3) {
+      const last = pts[pts.length - 1];
+      if (
+        pointToSegmentDistSq(point.x, point.y, last.x, last.y, pts[0].x, pts[0].y) <=
+        thresholdSq
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (stroke.tool === 'curve' && pts.length >= 3) {
+    const p0 = pts[0];
+    const p1 = pts[1];
+    const p2 = pts[2];
+    const steps = 16;
+    let prevX = p0.x;
+    let prevY = p0.y;
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const omt = 1 - t;
+      const curX = omt * omt * p0.x + 2 * omt * t * p1.x + t * t * p2.x;
+      const curY = omt * omt * p0.y + 2 * omt * t * p1.y + t * t * p2.y;
+      if (pointToSegmentDistSq(point.x, point.y, prevX, prevY, curX, curY) <= thresholdSq) {
+        return true;
+      }
+      prevX = curX;
+      prevY = curY;
+    }
+    return false;
   }
 
   if (pts.length === 1) {
@@ -746,6 +835,56 @@ export interface ContentBounds {
 export function getStrokeBounds(stroke: Stroke): ContentBounds | null {
   const pts = stroke.points;
   if (pts.length === 0) return null;
+  const maxWidth = getEffectiveStrokeMaxWidth(stroke);
+  const pad = Math.max(4, maxWidth * 0.8 + 4);
+
+  if (stroke.tool === 'ellipse' && pts.length >= 2 && stroke.shapeRotation) {
+    const start = pts[0];
+    const end = pts[pts.length - 1];
+    const cx = (start.x + end.x) / 2;
+    const cy = (start.y + end.y) / 2;
+    const rx = Math.abs(end.x - start.x) / 2;
+    const ry = Math.abs(end.y - start.y) / 2;
+    const rotRad = (stroke.shapeRotation * Math.PI) / 180;
+    const cos = Math.cos(rotRad);
+    const sin = Math.sin(rotRad);
+    const halfW = Math.hypot(rx * cos, ry * sin);
+    const halfH = Math.hypot(rx * sin, ry * cos);
+    return {
+      minX: cx - halfW - pad,
+      minY: cy - halfH - pad,
+      maxX: cx + halfW + pad,
+      maxY: cy + halfH + pad,
+    };
+  }
+
+  if (stroke.tool === 'curve' && pts.length >= 3) {
+    const p0 = pts[0];
+    const p1 = pts[1];
+    const p2 = pts[2];
+    let minX = Math.min(p0.x, p2.x);
+    let maxX = Math.max(p0.x, p2.x);
+    let minY = Math.min(p0.y, p2.y);
+    let maxY = Math.max(p0.y, p2.y);
+    const steps = 12;
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const omt = 1 - t;
+      const x = omt * omt * p0.x + 2 * omt * t * p1.x + t * t * p2.x;
+      const y = omt * omt * p0.y + 2 * omt * t * p1.y + t * t * p2.y;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+    return {
+      minX: minX - pad,
+      minY: minY - pad,
+      maxX: maxX + pad,
+      maxY: maxY + pad,
+    };
+  }
+
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -757,8 +896,6 @@ export function getStrokeBounds(stroke: Stroke): ContentBounds | null {
     if (p.x > maxX) maxX = p.x;
     if (p.y > maxY) maxY = p.y;
   }
-  const maxWidth = getEffectiveStrokeMaxWidth(stroke);
-  const pad = Math.max(4, maxWidth * 0.8 + 4);
   return {
     minX: minX - pad,
     minY: minY - pad,

@@ -7,7 +7,8 @@ import {
 
 const MAGIC_0 = 0x4e; // 'N'
 const MAGIC_1 = 0x53; // 'S'
-const FORMAT_VERSION = 1;
+const FORMAT_VERSION_V1 = 1;
+const FORMAT_VERSION_V2 = 2;
 
 const MAX_COORD_TENTHS = 100_000_000; // ±10,000,000 logical px (fits cleanly in 31-bit signed int)
 
@@ -18,6 +19,8 @@ const TOOL_TO_CODE: Record<Stroke['tool'], number> = {
   arrow: 3,
   rect: 4,
   ellipse: 5,
+  polygon: 6,
+  curve: 7,
 };
 
 const CODE_TO_TOOL: readonly Stroke['tool'][] = [
@@ -27,6 +30,8 @@ const CODE_TO_TOOL: readonly Stroke['tool'][] = [
   'arrow',
   'rect',
   'ellipse',
+  'polygon',
+  'curve',
 ] as const;
 
 const PEN_STYLE_TO_CODE: Record<PenStyle, number> = {
@@ -42,6 +47,8 @@ const CODE_TO_PEN_STYLE: readonly (PenStyle | undefined)[] = [
   'brush',
 ] as const;
 
+const FLAG_SHAPE_FILLED = 1 << 3;
+const FLAG_SHAPE_OPEN = 1 << 4;
 const FLAG_HAS_PRESSURE_ARRAY = 1 << 5;
 const FLAG_HAS_TIME_ARRAY = 1 << 6;
 const FLAG_HAS_EXTRA_PARAMS = 1 << 7;
@@ -174,8 +181,12 @@ export function optimizeStroke(stroke: Stroke): Stroke {
   const pts = stroke.points;
   if (!Array.isArray(pts) || pts.length === 0) return stroke;
 
-  const isShape = stroke.tool !== 'pen' && stroke.tool !== 'highlighter';
-  if (isShape) {
+  const isTwoPointShape =
+    stroke.tool === 'line' ||
+    stroke.tool === 'arrow' ||
+    stroke.tool === 'rect' ||
+    stroke.tool === 'ellipse';
+  if (isTwoPointShape) {
     const first = pts[0];
     const last = pts[pts.length - 1];
     const cleanPoints: StrokePoint[] =
@@ -185,6 +196,19 @@ export function optimizeStroke(stroke: Stroke): Stroke {
             { x: roundTenth(first.x), y: roundTenth(first.y), pressure: 0.5 },
             { x: roundTenth(last.x), y: roundTenth(last.y), pressure: 0.5 },
           ];
+    return {
+      ...stroke,
+      width: roundTenth(stroke.width),
+      points: cleanPoints,
+    };
+  }
+
+  if (stroke.tool === 'polygon' || stroke.tool === 'curve') {
+    const cleanPoints: StrokePoint[] = pts.map((pt) => ({
+      x: roundTenth(pt.x),
+      y: roundTenth(pt.y),
+      pressure: 0.5,
+    }));
     return {
       ...stroke,
       width: roundTenth(stroke.width),
@@ -370,7 +394,7 @@ export function encodeStrokesBinary(strokes: readonly Stroke[]): Uint8Array {
 
   writer.writeU8(MAGIC_0);
   writer.writeU8(MAGIC_1);
-  writer.writeU8(FORMAT_VERSION);
+  writer.writeU8(FORMAT_VERSION_V2);
   writer.writeVarUint(strokes.length);
 
   for (let sIdx = 0; sIdx < strokes.length; sIdx++) {
@@ -379,7 +403,8 @@ export function encodeStrokesBinary(strokes: readonly Stroke[]): Uint8Array {
     const n = pts.length;
 
     const toolCode = TOOL_TO_CODE[s.tool] ?? 0;
-    const styleCode = s.penStyle ? PEN_STYLE_TO_CODE[s.penStyle] ?? 0 : 0;
+    const isShape = s.tool !== 'pen' && s.tool !== 'highlighter';
+    const styleCode = !isShape && s.penStyle ? PEN_STYLE_TO_CODE[s.penStyle] ?? 0 : 0;
 
     // Detect whether pressure varies across points
     const firstPByte = n > 0 ? Math.round(clamp(pts[0].pressure, 0, 1) * 255) : 128;
@@ -403,14 +428,28 @@ export function encodeStrokesBinary(strokes: readonly Stroke[]): Uint8Array {
       }
     }
 
-    const hasExtraParams =
-      s.nibAngle !== undefined ||
-      s.nibFlatness !== undefined ||
-      s.brushDynamics !== undefined;
+    const hasShapeRotation =
+      s.tool === 'ellipse' &&
+      typeof s.shapeRotation === 'number' &&
+      Number.isFinite(s.shapeRotation) &&
+      Math.abs(s.shapeRotation % 360) > 0.05;
+
+    const hasPenExtraParams =
+      !isShape &&
+      (s.nibAngle !== undefined ||
+        s.nibFlatness !== undefined ||
+        s.brushDynamics !== undefined);
+
+    const hasExtraParams = isShape ? hasShapeRotation : hasPenExtraParams;
+
+    const shapeBits = isShape
+      ? (s.filled ? FLAG_SHAPE_FILLED : 0) |
+        (s.tool === 'polygon' && s.closed === false ? FLAG_SHAPE_OPEN : 0)
+      : (styleCode & 0x03) << 3;
 
     const flags =
       (toolCode & 0x07) |
-      ((styleCode & 0x03) << 3) |
+      shapeBits |
       (hasPressureArray ? FLAG_HAS_PRESSURE_ARRAY : 0) |
       (hasTimeArray ? FLAG_HAS_TIME_ARRAY : 0) |
       (hasExtraParams ? FLAG_HAS_EXTRA_PARAMS : 0);
@@ -438,12 +477,17 @@ export function encodeStrokesBinary(strokes: readonly Stroke[]): Uint8Array {
     writer.writeU8(Math.round(clamp(s.opacity, 0, 1) * 255));
 
     if (hasExtraParams) {
-      const angle = Math.round(clamp(s.nibAngle ?? DEFAULT_FOUNTAIN_NIB_ANGLE, 0, 360));
-      const flatness = Math.round(clamp(s.nibFlatness ?? DEFAULT_FOUNTAIN_FLATNESS, 0, 1) * 200);
-      const dynamics = Math.round(clamp(s.brushDynamics ?? DEFAULT_BRUSH_DYNAMICS, 0, 2.5) * 100);
-      writer.writeU16(angle);
-      writer.writeU8(flatness);
-      writer.writeU8(dynamics);
+      if (isShape) {
+        const normDeg = (((s.shapeRotation ?? 0) % 360) + 360) % 360;
+        writer.writeU16(Math.round(normDeg * 10));
+      } else {
+        const angle = Math.round(clamp(s.nibAngle ?? DEFAULT_FOUNTAIN_NIB_ANGLE, 0, 360));
+        const flatness = Math.round(clamp(s.nibFlatness ?? DEFAULT_FOUNTAIN_FLATNESS, 0, 1) * 200);
+        const dynamics = Math.round(clamp(s.brushDynamics ?? DEFAULT_BRUSH_DYNAMICS, 0, 2.5) * 100);
+        writer.writeU16(angle);
+        writer.writeU8(flatness);
+        writer.writeU8(dynamics);
+      }
     }
 
     writer.writeVarUint(n);
@@ -497,7 +541,7 @@ export function decodeStrokesBinary(bytes: Uint8Array): Stroke[] {
     return [];
   }
   const version = bytes[2];
-  if (version !== FORMAT_VERSION) {
+  if (version !== FORMAT_VERSION_V1 && version !== FORMAT_VERSION_V2) {
     return [];
   }
 
@@ -510,7 +554,11 @@ export function decodeStrokesBinary(bytes: Uint8Array): Stroke[] {
     const flags = reader.readU8();
 
     const tool = CODE_TO_TOOL[flags & 0x07] ?? 'pen';
-    const penStyle = CODE_TO_PEN_STYLE[(flags >>> 3) & 0x03];
+    const isShape = tool !== 'pen' && tool !== 'highlighter';
+    const penStyle = !isShape ? CODE_TO_PEN_STYLE[(flags >>> 3) & 0x03] : undefined;
+    const filled = version >= FORMAT_VERSION_V2 && isShape && (flags & FLAG_SHAPE_FILLED) !== 0;
+    const closedFalse =
+      version >= FORMAT_VERSION_V2 && tool === 'polygon' && (flags & FLAG_SHAPE_OPEN) !== 0;
     const hasPressureArray = (flags & FLAG_HAS_PRESSURE_ARRAY) !== 0;
     const hasTimeArray = (flags & FLAG_HAS_TIME_ARRAY) !== 0;
     const hasExtraParams = (flags & FLAG_HAS_EXTRA_PARAMS) !== 0;
@@ -534,15 +582,20 @@ export function decodeStrokesBinary(bytes: Uint8Array): Stroke[] {
     let nibAngle: number | undefined;
     let nibFlatness: number | undefined;
     let brushDynamics: number | undefined;
+    let shapeRotation: number | undefined;
     if (hasExtraParams) {
-      const angle = reader.readU16();
-      const flatness = reader.readU8() / 200;
-      const dynamics = reader.readU8() / 100;
-      if (penStyle === 'fountain') {
-        nibAngle = angle;
-        nibFlatness = flatness;
-      } else if (penStyle === 'brush') {
-        brushDynamics = dynamics;
+      if (version >= FORMAT_VERSION_V2 && isShape) {
+        shapeRotation = reader.readU16() / 10;
+      } else {
+        const angle = reader.readU16();
+        const flatness = reader.readU8() / 200;
+        const dynamics = reader.readU8() / 100;
+        if (penStyle === 'fountain') {
+          nibAngle = angle;
+          nibFlatness = flatness;
+        } else if (penStyle === 'brush') {
+          brushDynamics = dynamics;
+        }
       }
     }
 
@@ -589,6 +642,9 @@ export function decodeStrokesBinary(bytes: Uint8Array): Stroke[] {
       ...(nibAngle !== undefined ? { nibAngle } : {}),
       ...(nibFlatness !== undefined ? { nibFlatness } : {}),
       ...(brushDynamics !== undefined ? { brushDynamics } : {}),
+      ...(filled ? { filled: true } : {}),
+      ...(closedFalse ? { closed: false } : {}),
+      ...(shapeRotation !== undefined ? { shapeRotation } : {}),
       color,
       width,
       opacity,

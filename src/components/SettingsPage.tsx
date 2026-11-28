@@ -488,6 +488,32 @@ export function SettingsPage(props: SettingsPageProps) {
               <div class="setting-row">
                 <div class="setting-info">
                   <div class="setting-label-row">
+                    <span class="setting-label">Zeichnen &amp; Halten (Formenerkennung)</span>
+                    {renderLocalMeta('drawAndHoldShapes')}
+                  </div>
+                  <span class="setting-desc">
+                    Wie in GoodNotes: Stift oder Textmarker am Ende eines Strichs kurz stillhalten,
+                    um Linien, Pfeile, Kreise, Rechtecke, Dreiecke, Polygone &amp; Bögen automatisch
+                    zu glätten und live anzupassen.
+                  </span>
+                </div>
+                <div class="setting-control">
+                  <label class="toggle-switch">
+                    <input
+                      type="checkbox"
+                      checked={currentValues().drawAndHoldShapes}
+                      onChange={(e) =>
+                        setShared('drawAndHoldShapes', e.currentTarget.checked)
+                      }
+                    />
+                    <span class="toggle-slider" />
+                  </label>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-label-row">
                     <span class="setting-label">Nur-Stift-Modus</span>
                     {renderLocalMeta('stylusOnly')}
                   </div>

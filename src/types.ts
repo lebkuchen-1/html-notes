@@ -8,10 +8,22 @@ export type DrawingTool =
   | 'occlusion'
   | 'eraser'
   | 'laser'
+  | 'auto-shape'
   | 'line'
   | 'arrow'
   | 'rect'
-  | 'ellipse';
+  | 'ellipse'
+  | 'triangle';
+
+export type StrokeTool =
+  | 'pen'
+  | 'highlighter'
+  | 'line'
+  | 'arrow'
+  | 'rect'
+  | 'ellipse'
+  | 'polygon'
+  | 'curve';
 
 export type LaserMode = 'dot' | 'line';
 
@@ -40,6 +52,7 @@ export interface NoteLocalSettings {
   canvasMode: CanvasMode;
   stabilization: StabilizationLevel;
   pressureSensitivity: boolean;
+  drawAndHoldShapes: boolean;
   stylusOnly: boolean;
   oneFingerScroll: boolean;
   palmSensitivity: PalmSensitivity;
@@ -70,10 +83,7 @@ export interface StrokePoint {
 
 export interface Stroke {
   id: string;
-  tool: Exclude<
-    DrawingTool,
-    'select' | 'lasso' | 'eraser' | 'text' | 'scribble' | 'occlusion' | 'laser'
-  >;
+  tool: StrokeTool;
   /** Pen tip style when tool === 'pen' (undefined preserves legacy smooth pen rendering) */
   penStyle?: PenStyle;
   /** Calligraphic nib angle in degrees for fountain pen strokes (default 40° right-handed, 140° left-handed) */
@@ -82,6 +92,12 @@ export interface Stroke {
   nibFlatness?: number;
   /** Dynamic pressure/taper intensity for brush pen strokes (0.5 .. 1.5, default 1.0) */
   brushDynamics?: number;
+  /** Optional soft translucent fill for closed geometric shapes (rect, ellipse, closed polygon) */
+  filled?: boolean;
+  /** For 'polygon' strokes: true (default) closes the loop, false draws an open polyline */
+  closed?: boolean;
+  /** Optional rotation angle in degrees for 'ellipse' shapes (0/undefined = axis-aligned) */
+  shapeRotation?: number;
   /** 'auto' adapts to the canvas background luminance; otherwise hex color */
   color: string;
   width: number;
@@ -315,6 +331,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   canvasMode: 'pages',
   stabilization: 'light',
   pressureSensitivity: true,
+  drawAndHoldShapes: true,
   stylusOnly: false,
   oneFingerScroll: true,
   palmSensitivity: 'normal',

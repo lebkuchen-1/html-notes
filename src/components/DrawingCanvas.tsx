@@ -115,6 +115,7 @@ import {
 } from '../utils/laserPointer';
 import {
   IconArrow,
+  IconAutoShape,
   IconBallpointPen,
   IconBidirectional,
   IconBrushPen,
@@ -148,6 +149,7 @@ import {
   IconSwap,
   IconText,
   IconTrash,
+  IconTriangle,
   IconUndo,
   IconX,
   IconZoomIn,
@@ -214,21 +216,34 @@ const PATTERN_OPTIONS: { value: PaperPattern; label: string }[] = [
   { value: 'dots', label: 'Punkte' },
 ];
 
-type ShapeTool = 'line' | 'arrow' | 'rect' | 'ellipse';
+type ShapeTool = 'auto-shape' | 'line' | 'arrow' | 'rect' | 'ellipse' | 'triangle';
 
-const SHAPE_TOOL_ITEMS: { id: ShapeTool; label: string; description: string }[] = [
+const CLASSIC_SHAPE_TOOL_ITEMS: {
+  id: Exclude<ShapeTool, 'auto-shape'>;
+  label: string;
+  description: string;
+}[] = [
   { id: 'line', label: 'Linie', description: 'Gerade Strecke' },
   { id: 'arrow', label: 'Pfeil', description: 'Gerichteter Pfeil' },
   { id: 'rect', label: 'Rechteck', description: 'Rahmen / Kasten' },
   { id: 'ellipse', label: 'Ellipse', description: 'Kreis / Oval' },
+  { id: 'triangle', label: 'Dreieck', description: 'Gleichschenklig' },
 ];
 
-const SHAPE_TOOL_LABEL_MAP = new Map<ShapeTool, string>(
-  SHAPE_TOOL_ITEMS.map((item) => [item.id, item.label])
-);
+const SHAPE_TOOL_LABEL_MAP = new Map<ShapeTool, string>([
+  ['auto-shape', 'Freihand-Form'],
+  ...CLASSIC_SHAPE_TOOL_ITEMS.map((item): [ShapeTool, string] => [item.id, item.label]),
+]);
 
 function isShapeTool(t: DrawingTool): t is ShapeTool {
-  return t === 'line' || t === 'arrow' || t === 'rect' || t === 'ellipse';
+  return (
+    t === 'auto-shape' ||
+    t === 'line' ||
+    t === 'arrow' ||
+    t === 'rect' ||
+    t === 'ellipse' ||
+    t === 'triangle'
+  );
 }
 
 function isSecondaryTool(t: DrawingTool): boolean {
@@ -301,6 +316,8 @@ const FOUNTAIN_ANGLE_KEY = 'solid-notes:fountain-nib-angle';
 const FOUNTAIN_FLATNESS_KEY = 'solid-notes:fountain-flatness';
 const BRUSH_DYNAMICS_KEY = 'solid-notes:brush-dynamics';
 const SHAPE_TOOL_KEY = 'solid-notes:shape-tool';
+const SHAPE_FILL_KEY = 'solid-notes:shape-fill';
+const SHAPE_SNAP_KEY = 'solid-notes:shape-snap';
 const LASER_COLOR_KEY = 'solid-notes:laser-color';
 const LASER_PALETTE_KEY = 'solid-notes:laser-palette';
 const LASER_COLOR_INDEX_KEY = 'solid-notes:laser-color-index';
@@ -331,13 +348,31 @@ function loadStoredLaserFade(): LaserFadePreset {
 function loadStoredShapeTool(): ShapeTool {
   try {
     const raw = localStorage.getItem(SHAPE_TOOL_KEY);
-    if (raw === 'line' || raw === 'arrow' || raw === 'rect' || raw === 'ellipse') {
+    if (
+      raw === 'auto-shape' ||
+      raw === 'line' ||
+      raw === 'arrow' ||
+      raw === 'rect' ||
+      raw === 'ellipse' ||
+      raw === 'triangle'
+    ) {
       return raw;
     }
   } catch {
     // ignore
   }
-  return 'line';
+  return 'auto-shape';
+}
+
+function loadStoredBool(key: string, fallback: boolean): boolean {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === '1' || raw === 'true') return true;
+    if (raw === '0' || raw === 'false') return false;
+  } catch {
+    // ignore
+  }
+  return fallback;
 }
 
 function loadStoredPenStyle(): PenStyle {
@@ -564,6 +599,12 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     loadStoredNumber(BRUSH_DYNAMICS_KEY, DEFAULT_BRUSH_DYNAMICS, 0.55, 1.45)
   );
   const [shapeWidth, setShapeWidth] = createSignal<number>(3.2);
+  const [shapeFill, setShapeFill] = createSignal<boolean>(
+    loadStoredBool(SHAPE_FILL_KEY, false)
+  );
+  const [shapeSnapToOthers, setShapeSnapToOthers] = createSignal<boolean>(
+    loadStoredBool(SHAPE_SNAP_KEY, true)
+  );
   const [highlighterWidth, setHighlighterWidth] = createSignal<number>(24);
   const [eraserSize, setEraserSize] = createSignal<number>(18);
   const [textFontSize, setTextFontSize] = createSignal<number>(24);
@@ -603,6 +644,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   const stylusOnly = () => effSettings().stylusOnly;
   const stabilization = () => effSettings().stabilization;
   const pressureSensitivity = () => effSettings().pressureSensitivity;
+  const drawAndHoldShapes = () => effSettings().drawAndHoldShapes;
   const oneFingerScroll = () => effSettings().oneFingerScroll;
   const palmSensitivity = () => effSettings().palmSensitivity;
   const pinchZoomEnabled = () => effSettings().pinchZoomEnabled;
@@ -617,6 +659,15 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       props.store.updateNoteSettings({ stylusOnly: next }, currNote.id);
     } else {
       props.store.updateSettings({ stylusOnly: next });
+    }
+  };
+
+  const setDrawAndHoldPersisted = (next: boolean) => {
+    const currNote = props.store.activeNote();
+    if (currNote?.settings?.drawAndHoldShapes !== undefined) {
+      props.store.updateNoteSettings({ drawAndHoldShapes: next }, currNote.id);
+    } else {
+      props.store.updateSettings({ drawAndHoldShapes: next });
     }
   };
 
@@ -648,6 +699,8 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   let rulerPositionedOnce = false;
 
   createEffect(() => saveStorageValue(SHAPE_TOOL_KEY, activeShapeTool()));
+  createEffect(() => saveStorageValue(SHAPE_FILL_KEY, shapeFill() ? '1' : '0'));
+  createEffect(() => saveStorageValue(SHAPE_SNAP_KEY, shapeSnapToOthers() ? '1' : '0'));
 
   const [editingText, setEditingText] = createSignal<EditingTextState | null>(null);
   const [selectedImage, setSelectedImage] = createSignal<SelectedImageState | null>(null);
@@ -3102,6 +3155,23 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                     Formeln und Skizzen.
                   </div>
                 </Show>
+
+                <label class="shape-toggle-row pen-hold-shape-row">
+                  <span class="shape-toggle-text">
+                    <span class="shape-toggle-label">Zeichnen &amp; Halten</span>
+                    <span class="shape-toggle-sub">
+                      Kurz stillhalten → glättet automatisch zur Form
+                    </span>
+                  </span>
+                  <span class="toggle-switch">
+                    <input
+                      type="checkbox"
+                      checked={drawAndHoldShapes()}
+                      onChange={(e) => setDrawAndHoldPersisted(e.currentTarget.checked)}
+                    />
+                    <span class="toggle-slider" />
+                  </span>
+                </label>
               </div>
             </Show>
           </div>
@@ -3184,15 +3254,17 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                 title={
                   isShapeTool(tool())
                     ? `${SHAPE_TOOL_LABEL_MAP.get(activeShapeTool()) ?? 'Form'} aktiv — nochmal tippen für alle Formen`
-                    : `Formen (${SHAPE_TOOL_LABEL_MAP.get(activeShapeTool()) ?? 'Linie'})`
+                    : `Formen (${SHAPE_TOOL_LABEL_MAP.get(activeShapeTool()) ?? 'Freihand-Form'})`
                 }
-                aria-label={`Geometrische Form: ${SHAPE_TOOL_LABEL_MAP.get(activeShapeTool()) ?? 'Linie'}`}
+                aria-label={`Form: ${SHAPE_TOOL_LABEL_MAP.get(activeShapeTool()) ?? 'Freihand-Form'}`}
                 aria-pressed={isShapeTool(tool())}
               >
+                {activeShapeTool() === 'auto-shape' && <IconAutoShape size={15} />}
                 {activeShapeTool() === 'line' && <IconLine size={15} />}
                 {activeShapeTool() === 'arrow' && <IconArrow size={15} />}
                 {activeShapeTool() === 'rect' && <IconRect size={15} />}
                 {activeShapeTool() === 'ellipse' && <IconEllipse size={15} />}
+                {activeShapeTool() === 'triangle' && <IconTriangle size={15} />}
               </button>
               <button
                 type="button"
@@ -3211,8 +3283,8 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                   setSizeMenuOpen(false);
                   setShapeMenuOpen((v) => !v);
                 }}
-                title="Geometrische Formen auswählen (Linie, Pfeil, Rechteck, Ellipse)"
-                aria-label="Geometrische Formen öffnen"
+                title="Formen auswählen (Freihand-Erkennung, Linie, Pfeil, Rechteck, Ellipse, Dreieck)"
+                aria-label="Formen öffnen"
                 aria-expanded={shapeMenuOpen()}
               >
                 <IconChevronDown size={12} />
@@ -3223,10 +3295,10 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
               <div
                 class="paper-popover shape-popover"
                 role="dialog"
-                aria-label="Geometrische Formen"
+                aria-label="Formen"
               >
                 <div class="paper-popover-header">
-                  <span>Geometrische Formen</span>
+                  <span>Formen</span>
                   <button
                     type="button"
                     class="icon-btn-xs"
@@ -3237,29 +3309,99 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                   </button>
                 </div>
 
-                <div class="shape-option-grid">
-                  <For each={SHAPE_TOOL_ITEMS}>
+                {/* Featured GoodNotes-style Freehand Shape Recognition */}
+                <button
+                  type="button"
+                  class="shape-featured-card"
+                  classList={{ 'is-active': tool() === 'auto-shape' }}
+                  onClick={() => selectShapeTool('auto-shape')}
+                >
+                  <span class="shape-option-icon">
+                    <IconAutoShape size={19} />
+                  </span>
+                  <span class="shape-featured-meta">
+                    <span class="shape-featured-title-row">
+                      <span class="shape-option-label">Freihand-Form</span>
+                      <span class="shape-featured-badge">Auto</span>
+                    </span>
+                    <span class="shape-option-desc">
+                      Linie, Pfeil, Kreis, Rechteck, Dreieck, Raute, Polygon &amp; Bogen
+                    </span>
+                  </span>
+                </button>
+
+                <div class="shape-section-caption">Zieh-Formen</div>
+                <div class="shape-classic-grid">
+                  <For each={CLASSIC_SHAPE_TOOL_ITEMS}>
                     {(item) => {
                       const isSelected = () => tool() === item.id;
                       return (
                         <button
                           type="button"
-                          class="shape-option-card"
+                          class="shape-option-card shape-classic-card"
                           classList={{ 'is-active': isSelected() }}
                           onClick={() => selectShapeTool(item.id)}
+                          title={item.description}
                         >
                           <span class="shape-option-icon">
-                            {item.id === 'line' && <IconLine size={18} />}
-                            {item.id === 'arrow' && <IconArrow size={18} />}
-                            {item.id === 'rect' && <IconRect size={18} />}
-                            {item.id === 'ellipse' && <IconEllipse size={18} />}
+                            {item.id === 'line' && <IconLine size={16} />}
+                            {item.id === 'arrow' && <IconArrow size={16} />}
+                            {item.id === 'rect' && <IconRect size={16} />}
+                            {item.id === 'ellipse' && <IconEllipse size={16} />}
+                            {item.id === 'triangle' && <IconTriangle size={16} />}
                           </span>
                           <span class="shape-option-label">{item.label}</span>
-                          <span class="shape-option-desc">{item.description}</span>
                         </button>
                       );
                     }}
                   </For>
+                </div>
+
+                <div class="shape-toggle-list">
+                  <label class="shape-toggle-row">
+                    <span class="shape-toggle-text">
+                      <span class="shape-toggle-label">Füllung</span>
+                      <span class="shape-toggle-sub">Geschlossene Formen leicht füllen</span>
+                    </span>
+                    <span class="toggle-switch">
+                      <input
+                        type="checkbox"
+                        checked={shapeFill()}
+                        onChange={(e) => setShapeFill(e.currentTarget.checked)}
+                      />
+                      <span class="toggle-slider" />
+                    </span>
+                  </label>
+
+                  <label class="shape-toggle-row">
+                    <span class="shape-toggle-text">
+                      <span class="shape-toggle-label">An Formen einrasten</span>
+                      <span class="shape-toggle-sub">Endpunkte &amp; Ecken verbinden</span>
+                    </span>
+                    <span class="toggle-switch">
+                      <input
+                        type="checkbox"
+                        checked={shapeSnapToOthers()}
+                        onChange={(e) => setShapeSnapToOthers(e.currentTarget.checked)}
+                      />
+                      <span class="toggle-slider" />
+                    </span>
+                  </label>
+
+                  <label class="shape-toggle-row">
+                    <span class="shape-toggle-text">
+                      <span class="shape-toggle-label">Zeichnen &amp; Halten</span>
+                      <span class="shape-toggle-sub">Auch direkt im Stift &amp; Textmarker</span>
+                    </span>
+                    <span class="toggle-switch">
+                      <input
+                        type="checkbox"
+                        checked={drawAndHoldShapes()}
+                        onChange={(e) => setDrawAndHoldPersisted(e.currentTarget.checked)}
+                      />
+                      <span class="toggle-slider" />
+                    </span>
+                  </label>
                 </div>
 
                 <div class="shape-width-row">
@@ -4555,6 +4697,9 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                 highlighterColor={highlighterColor()}
                 penWidth={penWidth()}
                 shapeWidth={shapeWidth()}
+                shapeFill={shapeFill()}
+                shapeSnapToOthers={shapeSnapToOthers()}
+                drawAndHoldShapes={drawAndHoldShapes()}
                 highlighterWidth={highlighterWidth()}
                 eraserSize={eraserSize()}
                 laserMode={laserMode()}
@@ -4672,6 +4817,9 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                   highlighterColor={highlighterColor()}
                   penWidth={penWidth()}
                   shapeWidth={shapeWidth()}
+                  shapeFill={shapeFill()}
+                  shapeSnapToOthers={shapeSnapToOthers()}
+                  drawAndHoldShapes={drawAndHoldShapes()}
                   highlighterWidth={highlighterWidth()}
                   eraserSize={eraserSize()}
                   laserMode={laserMode()}
