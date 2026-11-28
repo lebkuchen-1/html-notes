@@ -3539,38 +3539,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
 
         <div class="toolbar-divider" />
 
-        {/* Contextual Controls (ONLY shown when Lasso clipboard, Laser, Scribble, or Occlusion tool is active) */}
-        <Show when={tool() === 'laser'}>
-          <div
-            class="toolbar-group laser-mode-switch"
-            style={{ '--laser-accent': laserColor() }}
-            role="group"
-            aria-label="Laserpointer-Modus"
-          >
-            <button
-              type="button"
-              class="laser-mode-btn"
-              classList={{ 'is-active': laserMode() === 'dot' }}
-              onClick={() => setLaserMode('dot')}
-              title="Laserpunkt (Punkt)"
-            >
-              <IconLaserDot size={13} />
-              <span>Punkt</span>
-            </button>
-            <button
-              type="button"
-              class="laser-mode-btn"
-              classList={{ 'is-active': laserMode() === 'line' }}
-              onClick={() => setLaserMode('line')}
-              title="Laserlinie (Spur verblasst automatisch)"
-            >
-              <IconLaserLine size={13} />
-              <span>Linie</span>
-            </button>
-          </div>
-          <div class="toolbar-divider" />
-        </Show>
-
+        {/* Contextual Controls (ONLY shown when Lasso clipboard, Scribble, or Occlusion tool is active) */}
         <Show when={tool() === 'lasso' && getLassoClipboard()}>
           <div class="toolbar-group">
             <button

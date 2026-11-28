@@ -8084,7 +8084,7 @@ body.is-sidebar-dragging * {
   gap: 4px;
 }
 
-/* Laser Pointer Split-Button, Popover & Inline 1-Tap Mode Switcher */
+/* Laser Pointer Split-Button & Popover */
 .laser-tool-group.is-laser-active {
   border-color: color-mix(in srgb, var(--laser-accent, #ff2442) 55%, transparent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--laser-accent, #ff2442) 18%, transparent);
@@ -8110,56 +8110,6 @@ body.is-sidebar-dragging * {
   background: var(--laser-accent, #ff2442);
   border-color: var(--laser-accent, #ff2442);
   color: #ffffff;
-}
-
-.laser-mode-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-}
-
-.laser-mode-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-  touch-action: manipulation;
-  transition: background 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
-}
-
-.laser-mode-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.laser-mode-btn.is-active {
-  background: var(--laser-accent, #ff2442);
-  color: #ffffff;
-  box-shadow: 0 1px 6px color-mix(in srgb, var(--laser-accent, #ff2442) 38%, transparent);
-}
-
-.app-shell.is-fullscreen .pane-toolbar .laser-mode-switch {
-  padding: 1px;
-  border-radius: 7px;
-}
-
-.app-shell.is-fullscreen .pane-toolbar .laser-mode-btn {
-  height: 22px;
-  padding: 0 6px;
-  font-size: 11px;
 }
 
 /* ==========================================================================
