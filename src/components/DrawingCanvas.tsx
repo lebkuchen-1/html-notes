@@ -135,6 +135,7 @@ import {
   IconLaserLine,
   IconLasso,
   IconLine,
+  IconMaximize,
   IconOcclusion,
   IconPen,
   IconPlay,
@@ -147,6 +148,7 @@ import {
   IconSwap,
   IconText,
   IconTrash,
+  IconUndo,
   IconX,
   IconZoomIn,
   IconZoomOut,
@@ -589,8 +591,11 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   const [infiniteZoom, setInfiniteZoom] = createSignal<number>(1);
   const [liveZoomPreview, setLiveZoomPreview] = createSignal<number | null>(null);
   const [viewportWidth, setViewportWidth] = createSignal<number>(720);
+  const [viewportHeight, setViewportHeight] = createSignal<number>(600);
   const [viewportEl, setViewportEl] = createSignal<HTMLDivElement | undefined>(undefined);
   const [lastPointerType, setLastPointerType] = createSignal<string | null>(null);
+  const [presentHudHidden, setPresentHudHidden] = createSignal<boolean>(false);
+  let zoomBeforePresentation = 1;
 
   const effSettings = () => props.store.effectiveSettings();
   const canvasMode = () => effSettings().canvasMode;
@@ -1018,9 +1023,35 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   const page = () => props.store.activePage();
   const pageIndex = () => props.store.activePageIndex();
   const paperConfig = () => page()?.paperConfig ?? DEFAULT_PAPER_CONFIG;
+  const isPresenting = () => props.store.isPresenting();
 
-  // One consistent scale across all pages in the continuous scroll document
+  const visiblePageIds = createMemo(
+    () => {
+      if (isPresenting()) {
+        const activeId = page()?.id;
+        if (activeId) return [activeId];
+        const first = pageIds()[0];
+        return first ? [first] : [];
+      }
+      return pageIds();
+    },
+    undefined,
+    {
+      equals: (prev, next) =>
+        prev.length === next.length && prev.every((id, i) => id === next[i]),
+    }
+  );
+
+  // One consistent scale across all pages in continuous mode, or full fit-to-screen in Presentation Mode
   const docScale = createMemo(() => {
+    if (isPresenting()) {
+      const p = page();
+      if (!p) return 1;
+      const availW = Math.max(240, viewportWidth() - 28);
+      const availH = Math.max(240, viewportHeight() - 28);
+      const fit = Math.min(availW / p.width, availH / p.height);
+      return fit * zoom();
+    }
     const list = pages();
     const maxW = list.reduce((m, p) => Math.max(m, p.width), 960);
     const availableW = Math.max(260, viewportWidth() - 48);
@@ -1259,6 +1290,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   };
 
   const handleViewportScroll = () => {
+    if (isPresenting()) return;
     if (performance.now() < ignoreScrollSyncUntil) return;
     if (scrollRafId !== null) return;
     scrollRafId = requestAnimationFrame(() => {
@@ -1316,17 +1348,63 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     });
   }
 
-  // Observe continuous viewport width continuously (remount-safe when toggling infinite <-> pages)
+  // Enter / exit Presentation Mode transitions (clean single-page fit + restore on exit)
+  {
+    let wasPresenting = false;
+    createEffect(() => {
+      const presenting = isPresenting();
+      if (presenting && !wasPresenting) {
+        if (editingText()) commitEditingText();
+        setSelectedImage(null);
+        setLassoSelection(null);
+        setSelectedOcclusion(null);
+        setOverviewOpen(false);
+        setSizeMenuOpen(false);
+        setPaperMenuOpen(false);
+        setPenMenuOpen(false);
+        setShapeMenuOpen(false);
+        setLaserMenuOpen(false);
+        setMoreToolsMenuOpen(false);
+        setPresentHudHidden(false);
+        zoomBeforePresentation = zoom();
+        setZoom(1);
+        if (
+          tool() !== 'laser' &&
+          tool() !== 'pen' &&
+          tool() !== 'highlighter' &&
+          tool() !== 'eraser'
+        ) {
+          setTool('laser');
+        }
+        if (viewportRef) {
+          viewportRef.scrollTop = 0;
+          viewportRef.scrollLeft = 0;
+        }
+      } else if (!presenting && wasPresenting) {
+        setPresentHudHidden(false);
+        setZoom(zoomBeforePresentation);
+        const currId = page()?.id;
+        if (currId && !isInfiniteMode()) {
+          requestAnimationFrame(() => scrollToPage(currId, 'auto'));
+        }
+      }
+      wasPresenting = presenting;
+    });
+  }
+
+  // Observe continuous viewport width & height (remount-safe when toggling infinite <-> pages)
   createEffect(() => {
     const el = viewportEl();
     if (!el) return;
-    if (el.clientWidth > 0) {
-      setViewportWidth(el.clientWidth);
-    }
+    if (el.clientWidth > 0) setViewportWidth(el.clientWidth);
+    if (el.clientHeight > 0) setViewportHeight(el.clientHeight);
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
         if (entry.contentRect.width > 0) {
           setViewportWidth(entry.contentRect.width);
+        }
+        if (entry.contentRect.height > 0) {
+          setViewportHeight(entry.contentRect.height);
         }
       }
     });
@@ -1448,7 +1526,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       if (!el) return false;
       return Boolean(
         el.closest(
-          'button, input, select, textarea, label, a, summary, [role="button"], [role="tab"], .canvas-text-overlay, .canvas-image-selection, .canvas-lasso-selection, .canvas-occlusion-box, .canvas-occlusion-bar, .occ-practice-peek-btn, .occ-practice-grade-btn, .occ-practice-corner-controls, .canvas-ruler, .paper-popover'
+          'button, input, select, textarea, label, a, summary, [role="button"], [role="tab"], .canvas-text-overlay, .canvas-image-selection, .canvas-lasso-selection, .canvas-occlusion-box, .canvas-occlusion-bar, .occ-practice-peek-btn, .occ-practice-grade-btn, .occ-practice-corner-controls, .canvas-ruler, .paper-popover, .present-hud, .present-reveal-trigger'
         )
       );
     };
@@ -2171,6 +2249,30 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
         Boolean(target?.isContentEditable);
 
       if (
+        isPresenting() &&
+        !isEditable &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        if (e.key === 'ArrowRight' || e.key === 'PageDown' || (!isInfiniteMode() && e.code === 'Space')) {
+          e.preventDefault();
+          goToAdjacentPage(1);
+          return;
+        }
+        if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+          e.preventDefault();
+          goToAdjacentPage(-1);
+          return;
+        }
+        if (e.key.toLowerCase() === 'h') {
+          e.preventDefault();
+          setPresentHudHidden((v) => !v);
+          return;
+        }
+      }
+
+      if (
         !isEditable &&
         !e.ctrlKey &&
         !e.metaKey &&
@@ -2581,7 +2683,15 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       const targetId = list[nextIdx].id;
       props.store.setActivePage(targetId);
       setOverviewOpen(false);
-      scrollToPage(targetId);
+      if (isPresenting()) {
+        setZoom(1);
+        if (viewportRef) {
+          viewportRef.scrollTop = 0;
+          viewportRef.scrollLeft = 0;
+        }
+      } else {
+        scrollToPage(targetId);
+      }
     }
   };
 
@@ -4545,12 +4655,12 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
         >
         <div ref={scrollContentRef} class="canvas-scroll-content">
           <div ref={zoomStageRef} class="canvas-zoom-stage">
-            <For each={pageIds()}>
+            <For each={visiblePageIds()}>
               {(pid, idx) => (
                 <CanvasPageSheet
                   store={props.store}
                   pageId={pid}
-                  pageNumber={idx() + 1}
+                  pageNumber={isPresenting() ? pageIndex() + 1 : idx() + 1}
                   totalPages={pages().length}
                   cssScale={docScale()}
                   tool={tool()}
@@ -4575,7 +4685,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                   stabilization={stabilization()}
                   pressureSensitivity={pressureSensitivity()}
                   palmRadiusLimit={palmProfile().pointerWidth}
-                  showSheetHeader={showSheetHeaders()}
+                  showSheetHeader={showSheetHeaders() && !isPresenting()}
                   editingText={editingText()}
                   selectedImage={selectedImage()}
                   lassoSelection={lassoSelection()}
@@ -4681,6 +4791,205 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
           </div>
         </div>
         </div>
+      </Show>
+
+      {/* Floating Hideable Presentation HUD ("Nur Seite" mode for Apple TV / AirPlay Mirroring) */}
+      <Show when={isPresenting()}>
+        <Show
+          when={!presentHudHidden()}
+          fallback={
+            <button
+              type="button"
+              class="present-reveal-trigger"
+              onClick={() => setPresentHudHidden(false)}
+              title="Präsentations-Steuerung einblenden (Taste H)"
+              aria-label="Präsentations-Steuerung einblenden"
+            >
+              <IconEye size={14} />
+            </button>
+          }
+        >
+          <div
+            class="present-hud"
+            style={{ '--laser-accent': laserColor() }}
+            role="toolbar"
+            aria-label="Präsentations-Steuerung"
+          >
+            <div class="present-hud-group">
+              <button
+                type="button"
+                class="present-hud-btn is-laser"
+                classList={{ 'is-active': tool() === 'laser' && laserMode() === 'dot' }}
+                onClick={() => selectLaserMode('dot')}
+                title="Laserpointer: Punkt (Taste L)"
+                aria-label="Laserpointer Punkt"
+              >
+                <IconLaserDot size={16} />
+              </button>
+              <button
+                type="button"
+                class="present-hud-btn is-laser"
+                classList={{ 'is-active': tool() === 'laser' && laserMode() === 'line' }}
+                onClick={() => selectLaserMode('line')}
+                title="Laserpointer: Linie (Taste L)"
+                aria-label="Laserpointer Linie"
+              >
+                <IconLaserLine size={16} />
+              </button>
+              <button
+                type="button"
+                class="present-hud-btn"
+                classList={{ 'is-active': tool() === 'pen' }}
+                onClick={() => selectTool('pen')}
+                title="Stift"
+                aria-label="Stift"
+              >
+                <IconPen size={15} />
+              </button>
+              <button
+                type="button"
+                class="present-hud-btn"
+                classList={{ 'is-active': tool() === 'highlighter' }}
+                onClick={() => selectTool('highlighter')}
+                title="Textmarker"
+                aria-label="Textmarker"
+              >
+                <IconHighlighter size={15} />
+              </button>
+              <button
+                type="button"
+                class="present-hud-btn"
+                classList={{ 'is-active': tool() === 'eraser' }}
+                onClick={() => selectTool('eraser')}
+                title="Radierer"
+                aria-label="Radierer"
+              >
+                <IconEraser size={15} />
+              </button>
+
+              <Show
+                when={
+                  tool() === 'laser' || tool() === 'pen' || tool() === 'highlighter'
+                }
+              >
+                <div class="present-hud-color">
+                  <ColorPickerPopover
+                    size="sm"
+                    value={
+                      activeColor() === 'auto'
+                        ? paperIsDark()
+                          ? '#f1f5f9'
+                          : '#1e293b'
+                        : activeColor()
+                    }
+                    palette={
+                      tool() === 'highlighter'
+                        ? 'highlighter'
+                        : tool() === 'laser'
+                          ? 'laser'
+                          : 'ink'
+                    }
+                    title="Farbe wählen"
+                    onChange={(hex) => replaceSelectedColorFromPicker(hex)}
+                  />
+                </div>
+              </Show>
+
+              <button
+                type="button"
+                class="present-hud-btn"
+                disabled={!props.store.canUndo()}
+                onClick={() => props.store.undoCanvas()}
+                title="Rückgängig (Strg+Z)"
+                aria-label="Rückgängig"
+              >
+                <IconUndo size={15} />
+              </button>
+            </div>
+
+            <Show when={!isInfiniteMode() && pages().length > 1}>
+              <span class="present-hud-sep" aria-hidden="true" />
+              <div class="present-hud-group present-hud-nav">
+                <button
+                  type="button"
+                  class="present-hud-btn"
+                  disabled={pageIndex() <= 0}
+                  onClick={() => goToAdjacentPage(-1)}
+                  title="Vorherige Seite (←)"
+                  aria-label="Vorherige Seite"
+                >
+                  <IconChevronLeft size={16} />
+                </button>
+                <span class="present-hud-page">
+                  {pageIndex() + 1} / {pages().length}
+                </span>
+                <button
+                  type="button"
+                  class="present-hud-btn"
+                  disabled={pageIndex() >= pages().length - 1}
+                  onClick={() => goToAdjacentPage(1)}
+                  title="Nächste Seite (→)"
+                  aria-label="Nächste Seite"
+                >
+                  <IconChevronRight size={16} />
+                </button>
+              </div>
+            </Show>
+
+            <Show when={isInfiniteMode()}>
+              <span class="present-hud-sep" aria-hidden="true" />
+              <button
+                type="button"
+                class="present-hud-btn"
+                onClick={() => infiniteHandle?.fitToContent()}
+                title="Alle Inhalte einpassen"
+                aria-label="Inhalte einpassen"
+              >
+                <IconMaximize size={15} />
+              </button>
+            </Show>
+
+            <Show when={!isInfiniteMode() && Math.abs(zoom() - 1) > 0.03}>
+              <span class="present-hud-sep" aria-hidden="true" />
+              <button
+                type="button"
+                class="present-hud-pill"
+                onClick={() => {
+                  setZoom(1);
+                  if (viewportRef) {
+                    viewportRef.scrollTop = 0;
+                    viewportRef.scrollLeft = 0;
+                  }
+                }}
+                title="Seite wieder vollständig einpassen"
+              >
+                {Math.round(zoom() * 100)}%
+              </button>
+            </Show>
+
+            <span class="present-hud-sep" aria-hidden="true" />
+            <div class="present-hud-group">
+              <button
+                type="button"
+                class="present-hud-btn"
+                onClick={() => setPresentHudHidden(true)}
+                title="Steuerung komplett ausblenden (Nur Seite · Taste H)"
+                aria-label="Steuerung ausblenden"
+              >
+                <IconEyeOff size={15} />
+              </button>
+              <button
+                type="button"
+                class="present-hud-btn is-exit"
+                onClick={() => props.store.exitPresentation()}
+                title="Präsentationsmodus beenden (Esc)"
+                aria-label="Präsentationsmodus beenden"
+              >
+                <IconX size={16} />
+              </button>
+            </div>
+          </div>
+        </Show>
       </Show>
 
       {/* Interactive Physical Ruler Overlay (Works identically in Pages & Infinite mode) */}

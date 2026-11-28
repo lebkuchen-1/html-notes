@@ -104,6 +104,7 @@ export function createNotesStore() {
     typeof window !== 'undefined' ? window.innerWidth >= 900 : true
   );
   const [isFullscreen, setIsFullscreen] = createSignal<boolean>(false);
+  const [isPresenting, setIsPresenting] = createSignal<boolean>(false);
   const [toastMessage, setToastMessage] = createSignal<string | null>(null);
   const [importDialogOpen, setImportDialogOpen] = createSignal<boolean>(false);
   const [importDialogPayload, setImportDialogPayload] =
@@ -143,6 +144,8 @@ export function createNotesStore() {
 
   let enteredNativeFullscreen = false;
   let sidebarWasOpenBeforeFullscreen = false;
+  let viewModeBeforePresentation: ViewMode | null = null;
+  let wasFullscreenBeforePresentation = false;
 
   const getNativeFullscreenElement = (): Element | null => {
     if (typeof document === 'undefined') return null;
@@ -237,6 +240,53 @@ export function createNotesStore() {
     }
   };
 
+  const enterPresentation = () => {
+    if (isPresenting()) return;
+    if (activeScreen() !== 'note' || !activeNote()) return;
+
+    wasFullscreenBeforePresentation = isFullscreen();
+    const currView = viewMode();
+    if (currView !== 'canvas') {
+      viewModeBeforePresentation = currView;
+      setViewMode('canvas');
+    } else {
+      viewModeBeforePresentation = null;
+    }
+
+    setIsPresenting(true);
+    enterFullscreen();
+  };
+
+  const exitPresentation = () => {
+    if (!isPresenting()) return;
+    setIsPresenting(false);
+
+    if (viewModeBeforePresentation !== null) {
+      setViewMode(viewModeBeforePresentation);
+      viewModeBeforePresentation = null;
+    }
+
+    if (!wasFullscreenBeforePresentation) {
+      exitFullscreen();
+    }
+    wasFullscreenBeforePresentation = false;
+  };
+
+  const togglePresentation = () => {
+    if (isPresenting()) {
+      exitPresentation();
+    } else {
+      enterPresentation();
+    }
+  };
+
+  // Automatically exit presentation mode if user navigates away from note screen
+  createEffect(() => {
+    if (isPresenting() && (activeScreen() !== 'note' || !activeNote())) {
+      exitPresentation();
+    }
+  });
+
   if (typeof document !== 'undefined') {
     const handleNativeFullscreenChange = () => {
       const activeEl = getNativeFullscreenElement();
@@ -249,6 +299,10 @@ export function createNotesStore() {
         }
       } else if (enteredNativeFullscreen) {
         enteredNativeFullscreen = false;
+        if (isPresenting()) {
+          exitPresentation();
+          return;
+        }
         setIsFullscreen(false);
         if (
           sidebarWasOpenBeforeFullscreen &&
@@ -311,6 +365,8 @@ export function createNotesStore() {
       '.fc-scratchpad-resize-handle',
       '.fc-occ-canvas-live',
       '.canvas-occ-practice-canvas',
+      '.present-hud',
+      '.present-reveal-trigger',
     ].join(', ');
 
     const fullscreenTouchStarts = new Map<number, { x: number; y: number }>();
@@ -2752,6 +2808,10 @@ export function createNotesStore() {
     enterFullscreen,
     exitFullscreen,
     toggleFullscreen,
+    isPresenting,
+    enterPresentation,
+    exitPresentation,
+    togglePresentation,
     toastMessage,
     showToast,
     importDialogOpen,

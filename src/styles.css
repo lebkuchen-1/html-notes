@@ -8113,6 +8113,231 @@ body.is-sidebar-dragging * {
 }
 
 /* ==========================================================================
+   Presentation Mode ("Nur Seite" — Ideal for Apple TV / AirPlay Mirroring)
+   ========================================================================== */
+
+.app-shell.is-presenting .sidebar,
+.app-shell.is-presenting .sidebar-backdrop,
+.app-shell.is-presenting .note-header,
+.app-shell.is-presenting .pane-toolbar,
+.app-shell.is-presenting .pane-statusbar,
+.app-shell.is-presenting .continuous-append-bar,
+.app-shell.is-presenting .canvas-study-bar,
+.app-shell.is-presenting .toast {
+  display: none !important;
+}
+
+.app-shell.is-presenting,
+.app-shell.is-presenting .main-column,
+.app-shell.is-presenting .workspace,
+.app-shell.is-presenting .canvas-pane,
+.app-shell.is-presenting .canvas-stage-wrapper {
+  background: #0b0d12;
+}
+
+.app-shell.is-presenting .canvas-viewport.continuous-viewport {
+  background: #0b0d12;
+  scrollbar-width: none;
+}
+
+.app-shell.is-presenting .canvas-viewport.continuous-viewport::-webkit-scrollbar {
+  display: none;
+}
+
+.app-shell.is-presenting .canvas-scroll-content {
+  min-width: 100%;
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.app-shell.is-presenting .canvas-zoom-stage {
+  min-width: 100%;
+  min-height: 100%;
+  padding: 14px;
+  justify-content: center;
+  align-items: center;
+  gap: 0;
+}
+
+.app-shell.is-presenting .canvas-sheet {
+  border-radius: 4px;
+  box-shadow: 0 22px 64px rgba(0, 0, 0, 0.55);
+  outline: none !important;
+}
+
+.app-shell.is-presenting .canvas-sheet.is-active-sheet {
+  box-shadow: 0 22px 64px rgba(0, 0, 0, 0.55);
+  outline: none !important;
+}
+
+.app-shell.is-presenting .drawing-canvas {
+  border-radius: 4px;
+}
+
+.app-shell.is-presenting .pinch-zoom-badge {
+  top: max(14px, env(safe-area-inset-top));
+}
+
+/* Floating Hideable Presentation Mini-HUD */
+.present-hud {
+  position: fixed;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 75;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100vw - 24px);
+  padding: 5px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.45),
+    0 2px 6px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  color: #e2e8f0;
+  user-select: none;
+  -webkit-user-select: none;
+  animation: presentHudIn 0.16s ease-out;
+}
+
+@keyframes presentHudIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.present-hud-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.present-hud-btn {
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(226, 232, 240, 0.88);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.present-hud-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.13);
+  color: #ffffff;
+}
+
+.present-hud-btn:disabled {
+  opacity: 0.34;
+  cursor: default;
+}
+
+.present-hud-btn.is-active {
+  background: var(--accent);
+  color: #ffffff;
+  box-shadow: 0 2px 10px rgba(79, 70, 229, 0.45);
+}
+
+.present-hud-btn.is-laser.is-active {
+  background: var(--laser-accent, #ff2442);
+  color: #ffffff;
+  box-shadow: 0 2px 12px color-mix(in srgb, var(--laser-accent, #ff2442) 55%, transparent);
+}
+
+.present-hud-btn.is-exit:hover {
+  background: rgba(239, 68, 68, 0.24);
+  color: #fca5a5;
+}
+
+.present-hud-color {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 2px;
+}
+
+.present-hud-sep {
+  width: 1px;
+  height: 18px;
+  background: rgba(255, 255, 255, 0.16);
+  flex-shrink: 0;
+}
+
+.present-hud-page {
+  min-width: 38px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(241, 245, 249, 0.92);
+  padding: 0 2px;
+}
+
+.present-hud-pill {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #f8fafc;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.12s ease;
+}
+
+.present-hud-pill:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+/* Ultra-subtle corner reveal hotspot when Presentation HUD is completely hidden ("100% Nur Seite") */
+.present-reveal-trigger {
+  position: fixed;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  z-index: 75;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(15, 23, 42, 0.55);
+  color: #f8fafc;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
+  opacity: 0.22;
+  touch-action: manipulation;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: opacity 0.16s ease, background 0.16s ease, transform 0.16s ease;
+}
+
+.present-reveal-trigger:hover,
+.present-reveal-trigger:focus-visible {
+  opacity: 0.95;
+  background: rgba(15, 23, 42, 0.88);
+  transform: scale(1.04);
+}
+
+/* ==========================================================================
    Canvas Stage Wrapper & Interactive Physical Drawing Ruler Overlay
    ========================================================================== */
 

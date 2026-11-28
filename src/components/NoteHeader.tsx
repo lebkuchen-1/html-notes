@@ -17,6 +17,7 @@ import {
   IconGrid,
   IconInfinity,
   IconMaximize,
+  IconMonitor,
   IconMoon,
   IconMoreHorizontal,
   IconOcclusion,
@@ -494,6 +495,23 @@ export function NoteHeader(props: NoteHeaderProps) {
           }}
         </Show>
 
+        <Show when={isCanvasVisible() && note()}>
+          <button
+            type="button"
+            class="icon-btn"
+            classList={{ 'is-fullscreen-active': props.store.isPresenting() }}
+            onClick={() => {
+              setQuickMenuOpen(false);
+              setFcMenuOpen(false);
+              props.store.togglePresentation();
+            }}
+            title="Präsentationsmodus — Nur Seite anzeigen (ideal für Apple TV / AirPlay)"
+            aria-label="Präsentationsmodus starten"
+          >
+            <IconMonitor size={16} />
+          </button>
+        </Show>
+
         <button
           type="button"
           class="icon-btn"
@@ -741,6 +759,19 @@ export function NoteHeader(props: NoteHeaderProps) {
                   {/* Section 4: Input, Paper, Page, Import & Export Actions */}
                   <div class="qm-list">
                     <Show when={isCanvasVisible()}>
+                      <button
+                        type="button"
+                        class="qm-item"
+                        onClick={() => {
+                          setQuickMenuOpen(false);
+                          props.store.enterPresentation();
+                        }}
+                      >
+                        <IconMonitor size={15} />
+                        <span class="qm-item-label">Präsentationsmodus (Nur Seite)</span>
+                        <span class="qm-item-meta">AirPlay</span>
+                      </button>
+
                       <button
                         type="button"
                         class="qm-item"

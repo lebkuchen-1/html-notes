@@ -70,6 +70,12 @@ export function App() {
         return;
       }
 
+      if (e.key === 'Escape' && store.isPresenting() && !isEditable) {
+        e.preventDefault();
+        store.exitPresentation();
+        return;
+      }
+
       if (e.key === 'Escape' && store.cloudSyncOpen()) {
         e.preventDefault();
         store.closeCloudSync();
@@ -142,6 +148,7 @@ export function App() {
         classList={{
           'is-dragging-split': isDraggingSplit(),
           'is-fullscreen': store.isFullscreen(),
+          'is-presenting': store.isPresenting(),
         }}
       >
       <Sidebar store={store} />
