@@ -7,10 +7,15 @@ export type DrawingTool =
   | 'text'
   | 'occlusion'
   | 'eraser'
+  | 'laser'
   | 'line'
   | 'arrow'
   | 'rect'
   | 'ellipse';
+
+export type LaserMode = 'dot' | 'line';
+
+export type LaserFadePreset = 'short' | 'medium' | 'long';
 
 export type PenStyle = 'ballpoint' | 'fountain' | 'brush';
 
@@ -67,7 +72,7 @@ export interface Stroke {
   id: string;
   tool: Exclude<
     DrawingTool,
-    'select' | 'lasso' | 'eraser' | 'text' | 'scribble' | 'occlusion'
+    'select' | 'lasso' | 'eraser' | 'text' | 'scribble' | 'occlusion' | 'laser'
   >;
   /** Pen tip style when tool === 'pen' (undefined preserves legacy smooth pen rendering) */
   penStyle?: PenStyle;

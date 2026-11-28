@@ -2,16 +2,17 @@
 
 > Kurzfristige Übergabe für die nächste Session. Wird nach jeder abgeschlossenen Session überschrieben bzw. bereinigt. Langfristige Architektur- & Plattform-Regeln stehen in `AGENTS.md`.
 
-**Stand:** 2026-11-26 · Branch `main` (alle Änderungen gebaut & auf GitHub Pages deployed)
+**Stand:** 2026-11-28 · Branch `main` (alle Änderungen gebaut & auf GitHub Pages deployed)
 
 ---
 
 ## Zuletzt umgesetzt (abgeschlossen)
-1. **Pointer-basiertes Drag & Drop für Ordner & Notizen in der Seitenleiste (`src/components/Sidebar.tsx`, `src/store/notesStore.ts`, `src/types.ts`, `src/utils/storage.ts`, `src/utils/db.ts`, `src/utils/cloudSync.ts`, `src/styles.css`):**
-   - **Desktop (Maus) & iPadOS (Touch / Apple Pencil):** Einheitliche Pointer-Events-Engine statt fehleranfälligem HTML5-DnD — am Desktop ab `6px` Ziehweg, auf Touch (`240ms`) & Apple Pencil (`190ms`) per kurzem Gedrückthalten ohne Konflikt mit nativem Scrollen oder Tippen.
-   - **Ordner verschachteln, auf oberste Ebene holen & umsortieren:** Ordner können in andere Ordner (Mitte `inside`, inkl. Zyklus-Schutz gegen Selbst-/Nachfahren-Drop), vor/nach Geschwisterordnern (`before`/`after` mit Einfügelinie & Ankerpunkt) sowie über den `Ordner`-Header bzw. die Drop-Leiste `↑ Auf oberste Ebene verschieben` wieder auf Root-Ebene gezogen werden.
-   - **Notizen verschieben & umsortieren:** Notizen lassen sich in beliebige Ordner, auf `Weitere Notizen` (Ausordnen) sowie gezielt vor/nach andere Notizen (innerhalb eines Ordners oder ordnerübergreifend) ziehen; auch aus dem `Favoriten`-Abschnitt heraus.
-   - **Explorer-Komfort & Persistenz:** Automatisches Aufklappen zugeklappter Ordner beim Schweben (`480ms`), Edge-Auto-Scroll am oberen/unteren Rand, `<Portal>`-Drag-Vorschau mit kontextabhängigem Aktionshinweis (auf Touch oberhalb des Fingers) und `Esc`-Abbruch. Optionale `sortOrder` auf `Folder` & `Note` wird in IndexedDB, `localStorage` und Cloud-Sync abwärtskompatibel persistiert.
+1. **Laserpointer (Punkt & Linie) für Seiten- & Unendlich-Modus (`src/utils/laserPointer.ts`, `src/components/CanvasPageSheet.tsx`, `src/components/InfiniteCanvasView.tsx`, `src/components/DrawingCanvas.tsx`, `src/components/ColorPickerPopover.tsx`, `src/components/Icons.tsx`, `src/types.ts`, `src/styles.css`):**
+   - **Zwei Modi (`Punkt` & `Linie`):**
+     - **Punkt (`dot`):** Leuchtender Laserpunkt mit weiß-heißem Kern, Neon-Halo (Radialgradienten ohne langsames WebKit-`shadowBlur`), sanftem Pulsieren beim Halten, kurzer optischer Nachziehspur bei schneller Bewegung und weichem Ausblenden nach dem Abheben.
+     - **Linie (`line`):** Nachleuchtende Laser-Spur (mehrere parallele Spuren möglich) mit 3-Pass-Neon-Strahl (Aura + Kernfarbe + weißer Kern), leuchtender Laserspitze beim Ziehen und progressiver Schweif-Auflösung vom Anfang zur Spitze (`Kurz` / `Mittel` / `Lang`).
+   - **Vollständig flüchtig & 120Hz-optimiert:** Rendert ausschließlich auf dem bestehenden Live-Canvas in logischen/Welt-Koordinaten (bleibt beim Zoomen/Scrollen exakt verankert, 0% Idle-CPU nach Ausblenden), verändert niemals Notizdaten, Undo/Redo oder IndexedDB.
+   - **Komfortable Bedienung:** Eigener Laserpointer-Split-Button + Popover in der Zeichenleiste, 1-Tipp-Umschalter `Punkt | Linie` direkt in der Toolbar bei aktivem Laserpointer, eigene persistierte Laser-Farbpalette (inkl. `laser`-Preset im Farbwähler) & Größenregler, Hover-Zielkreis am Desktop, Palm Rejection / 1-Finger-Scroll auf iPad sowie Tastenkürzel `L`.
 
 ## Offene Punkte
-- Praxistest von Drag & Drop (Ordner verschachteln, umsortieren, Notizen verschieben/sortieren) auf dem iPad (Touch & Apple Pencil) sowie Desktop.
+- Praxistest des Laserpointers (Punkt & Linie, Farb-/Größenwahl, Nachleuchtdauer) im Seiten- & Unendlich-Modus auf dem iPad (Apple Pencil & Touch) sowie Desktop.

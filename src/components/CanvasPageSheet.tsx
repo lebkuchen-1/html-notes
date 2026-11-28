@@ -17,6 +17,8 @@ import {
   type CanvasSnapshot,
   type CanvasTextItem,
   type DrawingTool,
+  type LaserFadePreset,
+  type LaserMode,
   type PenStyle,
   type Stroke,
   type StrokePoint,
@@ -65,6 +67,7 @@ import {
   type RulerDrawAdapter,
   type RulerStrokeLock,
 } from '../utils/ruler';
+import { LaserPointerEngine } from '../utils/laserPointer';
 import {
   CanvasLassoOverlay,
   type LassoResizeCorner,
@@ -138,6 +141,10 @@ interface CanvasPageSheetProps {
   shapeWidth: number;
   highlighterWidth: number;
   eraserSize: number;
+  laserMode: LaserMode;
+  laserColor: string;
+  laserSize: number;
+  laserFade: LaserFadePreset;
   textFontSize: number;
   textFontFamily: CanvasFontFamily;
   textBold: boolean;
@@ -249,6 +256,8 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
   let erasingTexts: CanvasTextItem[] | null = null;
   let erasedSomething = false;
   let eraserCursor: { x: number; y: number } | null = null;
+  const laserEngine = new LaserPointerEngine();
+  let isLaserActive = false;
   let lastMoveTime = 0;
   let lastPoint: StrokePoint | null = null;
   let baseRafId: number | null = null;
@@ -418,7 +427,12 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
 
     if (pendingLiveClearAfterBaseRender) {
       pendingLiveClearAfterBaseRender = false;
-      if (!activeStroke && !isLassoDrawing && !lassoTransform()) {
+      if (
+        !activeStroke &&
+        !isLassoDrawing &&
+        !lassoTransform() &&
+        !laserEngine.hasDrawable()
+      ) {
         clearLiveCanvas();
       }
     }
@@ -530,6 +544,17 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
       ctx.stroke();
       ctx.restore();
     }
+
+    if (laserEngine.hasDrawable()) {
+      const dark = isPaperDark(p.paperConfig, props.store.theme());
+      ctx.save();
+      ctx.scale(renderScale, renderScale);
+      const keepAnimating = laserEngine.render(ctx, cssSize().scale, dark);
+      ctx.restore();
+      if (keepAnimating) {
+        scheduleLiveRender();
+      }
+    }
   };
 
   const scheduleLiveRender = () => {
@@ -581,9 +606,17 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
     });
   });
 
+  createEffect(() => {
+    if (props.tool !== 'laser' && laserEngine.hasHover()) {
+      laserEngine.clearHover();
+      scheduleLiveRender();
+    }
+  });
+
   onCleanup(() => {
     if (baseRafId !== null) cancelAnimationFrame(baseRafId);
     if (liveRafId !== null) cancelAnimationFrame(liveRafId);
+    laserEngine.clear();
     activePenPageIds.delete(props.pageId);
     props.registerElement(props.pageId, null);
   });
@@ -708,6 +741,8 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
     erasingStrokes = null;
     erasingTexts = null;
     erasedSomething = false;
+    isLaserActive = false;
+    laserEngine.abort();
     lastPoint = null;
     clearLiveCanvas();
   };
@@ -729,6 +764,17 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
     if (activeRulerLock) {
       activeRulerLock = null;
       props.rulerAdapter?.releaseLock();
+    }
+
+    if (isLaserActive) {
+      isLaserActive = false;
+      if (cancelled && !wasPen) {
+        laserEngine.abort();
+      } else {
+        laserEngine.end();
+      }
+      scheduleLiveRender();
+      return;
     }
 
     if (occlusionDraft) {
@@ -1084,6 +1130,24 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
       : rawPt;
     lastPoint = pt;
 
+    if (currentTool === 'laser') {
+      isLaserActive = true;
+      laserEngine.start(
+        rawPt.x,
+        rawPt.y,
+        props.laserMode,
+        props.laserColor,
+        props.laserSize,
+        props.laserFade
+      );
+      scheduleLiveRender();
+      return;
+    }
+
+    if (laserEngine.hasDrawable()) {
+      laserEngine.clear();
+    }
+
     if (currentTool === 'occlusion') {
       occlusionDraft = {
         startX: rawPt.x,
@@ -1163,6 +1227,16 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
         const pt = toLogicalPoint(e, e.pointerType);
         eraserCursor = { x: pt.x, y: pt.y };
         scheduleLiveRender();
+      } else if (props.tool === 'laser' && e.pointerType !== 'touch') {
+        const pt = toLogicalPoint(e, e.pointerType);
+        laserEngine.setHover(
+          pt.x,
+          pt.y,
+          props.laserColor,
+          props.laserSize,
+          props.laserMode
+        );
+        scheduleLiveRender();
       } else if (
         (props.tool === 'text' || props.tool === 'scribble' || props.tool === 'select') &&
         e.pointerType !== 'touch'
@@ -1211,6 +1285,13 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
       }
       const rawPt = toLogicalPoint(ev, parentPointerType, evTime, overrideClient);
       lastMoveTime = evTime;
+
+      if (isLaserActive) {
+        const minStep = 1.6 / Math.max(0.45, cssSize().scale);
+        laserEngine.move(rawPt.x, rawPt.y, minStep);
+        lastPoint = rawPt;
+        continue;
+      }
 
       if (occlusionDraft) {
         occlusionDraft.currX = rawPt.x;
@@ -1284,6 +1365,10 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
   const handlePointerLeave = () => {
     if (activePointerId === null && eraserCursor) {
       eraserCursor = null;
+      scheduleLiveRender();
+    }
+    if (activePointerId === null && laserEngine.hasHover()) {
+      laserEngine.clearHover();
       scheduleLiveRender();
     }
     if (hoveredTextId()) {
@@ -1732,6 +1817,7 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
                 'is-select-tool': props.tool === 'select',
                 'is-lasso-tool': props.tool === 'lasso',
                 'is-occlusion-tool': props.tool === 'occlusion',
+                'is-laser-tool': props.tool === 'laser',
               }}
               style={{
                 width: `${cssSize().width}px`,

@@ -9,7 +9,7 @@ import {
 import { Portal } from 'solid-js/web';
 import { IconCheck, IconX } from './Icons';
 
-export type ColorPickerPalettePreset = 'ink' | 'highlighter' | 'paper';
+export type ColorPickerPalettePreset = 'ink' | 'highlighter' | 'paper' | 'laser';
 
 const PALETTE_PRESETS: Record<ColorPickerPalettePreset, string[]> = {
   ink: [
@@ -65,6 +65,24 @@ const PALETTE_PRESETS: Record<ColorPickerPalettePreset, string[]> = {
     '#3b0764',
     '#451a03',
     '#000000',
+  ],
+  laser: [
+    '#ff2442',
+    '#ef4444',
+    '#f97316',
+    '#f59e0b',
+    '#eab308',
+    '#84cc16',
+    '#22c55e',
+    '#10b981',
+    '#14b8a6',
+    '#06b6d4',
+    '#0ea5e9',
+    '#3b82f6',
+    '#6366f1',
+    '#8b5cf6',
+    '#d946ef',
+    '#ec4899',
   ],
 };
 

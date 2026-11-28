@@ -17,6 +17,8 @@ import {
   type CanvasSnapshot,
   type CanvasTextItem,
   type DrawingTool,
+  type LaserFadePreset,
+  type LaserMode,
   type PalmSensitivity,
   type PenStyle,
   type StabilizationLevel,
@@ -66,6 +68,7 @@ import {
   type RulerDrawAdapter,
   type RulerStrokeLock,
 } from '../utils/ruler';
+import { LaserPointerEngine } from '../utils/laserPointer';
 import {
   createScrollAxisState,
   filterScrollDelta,
@@ -142,6 +145,10 @@ interface InfiniteCanvasViewProps {
   shapeWidth: number;
   highlighterWidth: number;
   eraserSize: number;
+  laserMode: LaserMode;
+  laserColor: string;
+  laserSize: number;
+  laserFade: LaserFadePreset;
   textFontSize: number;
   textFontFamily: CanvasFontFamily;
   textBold: boolean;
@@ -264,6 +271,8 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
   let erasingTexts: CanvasTextItem[] | null = null;
   let erasedSomething = false;
   let eraserCursor: { x: number; y: number } | null = null;
+  const laserEngine = new LaserPointerEngine();
+  let isLaserActive = false;
   let lastMoveTime = 0;
   let lastPoint: StrokePoint | null = null;
   let baseRafId: number | null = null;
@@ -475,7 +484,12 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
 
     if (pendingLiveClearAfterBaseRender) {
       pendingLiveClearAfterBaseRender = false;
-      if (!activeStroke && !isLassoDrawing && !lassoTransform()) {
+      if (
+        !activeStroke &&
+        !isLassoDrawing &&
+        !lassoTransform() &&
+        !laserEngine.hasDrawable()
+      ) {
         clearLiveCanvas();
       }
     }
@@ -604,6 +618,18 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
       ctx.stroke();
       ctx.restore();
     }
+
+    if (laserEngine.hasDrawable()) {
+      const dark = isPaperDark(p.paperConfig, props.store.theme());
+      ctx.save();
+      ctx.scale(totalScale, totalScale);
+      ctx.translate(-cam.x, -cam.y);
+      const keepAnimating = laserEngine.render(ctx, cam.zoom, dark);
+      ctx.restore();
+      if (keepAnimating) {
+        scheduleLiveRender();
+      }
+    }
   };
 
   const scheduleLiveRender = () => {
@@ -628,6 +654,16 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
     void isLassoTransforming();
     void localLassoSelection();
     scheduleBaseRender();
+    if (laserEngine.hasDrawable()) {
+      scheduleLiveRender();
+    }
+  });
+
+  createEffect(() => {
+    if (props.tool !== 'laser' && laserEngine.hasHover()) {
+      laserEngine.clearHover();
+      scheduleLiveRender();
+    }
   });
 
   // Camera imperative controls exposed to DrawingCanvas toolbar/statusbar
@@ -853,6 +889,8 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
     erasingStrokes = null;
     erasingTexts = null;
     erasedSomething = false;
+    isLaserActive = false;
+    laserEngine.abort();
     lastPoint = null;
     clearLiveCanvas();
   };
@@ -874,6 +912,17 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
     if (activeRulerLock) {
       activeRulerLock = null;
       props.rulerAdapter?.releaseLock();
+    }
+
+    if (isLaserActive) {
+      isLaserActive = false;
+      if (cancelled && !wasPen) {
+        laserEngine.abort();
+      } else {
+        laserEngine.end();
+      }
+      scheduleLiveRender();
+      return;
     }
 
     if (occlusionDraft) {
@@ -1628,6 +1677,7 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
   onCleanup(() => {
     if (baseRafId !== null) cancelAnimationFrame(baseRafId);
     if (liveRafId !== null) cancelAnimationFrame(liveRafId);
+    laserEngine.clear();
   });
 
   // ==================== POINTER DRAWING PIPELINE ====================
@@ -1822,6 +1872,24 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
       : rawPt;
     lastPoint = pt;
 
+    if (currentTool === 'laser') {
+      isLaserActive = true;
+      laserEngine.start(
+        rawPt.x,
+        rawPt.y,
+        props.laserMode,
+        props.laserColor,
+        props.laserSize,
+        props.laserFade
+      );
+      scheduleLiveRender();
+      return;
+    }
+
+    if (laserEngine.hasDrawable()) {
+      laserEngine.clear();
+    }
+
     if (currentTool === 'occlusion') {
       occlusionDraft = {
         startX: rawPt.x,
@@ -1916,6 +1984,16 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
         const pt = toWorldStrokePoint(e, e.pointerType);
         eraserCursor = { x: pt.x, y: pt.y };
         scheduleLiveRender();
+      } else if (props.tool === 'laser' && e.pointerType !== 'touch') {
+        const pt = toWorldStrokePoint(e, e.pointerType);
+        laserEngine.setHover(
+          pt.x,
+          pt.y,
+          props.laserColor,
+          props.laserSize,
+          props.laserMode
+        );
+        scheduleLiveRender();
       } else if (
         (props.tool === 'text' || props.tool === 'scribble' || props.tool === 'select') &&
         e.pointerType !== 'touch'
@@ -1964,6 +2042,13 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
       }
       const rawPt = toWorldStrokePoint(ev, parentPointerType, evTime, overrideClient);
       lastMoveTime = evTime;
+
+      if (isLaserActive) {
+        const minStep = 1.6 / Math.max(0.35, camZoom);
+        laserEngine.move(rawPt.x, rawPt.y, minStep);
+        lastPoint = rawPt;
+        continue;
+      }
 
       if (occlusionDraft) {
         occlusionDraft.currX = rawPt.x;
@@ -2053,6 +2138,10 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
   const handlePointerLeave = () => {
     if (activePointerId === null && eraserCursor) {
       eraserCursor = null;
+      scheduleLiveRender();
+    }
+    if (activePointerId === null && laserEngine.hasHover()) {
+      laserEngine.clearHover();
       scheduleLiveRender();
     }
     if (hoveredTextId()) {
@@ -2372,6 +2461,7 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
               'is-select-tool': props.tool === 'select' && !spacePressed(),
               'is-lasso-tool': props.tool === 'lasso' && !spacePressed(),
               'is-occlusion-tool': props.tool === 'occlusion' && !spacePressed(),
+              'is-laser-tool': props.tool === 'laser' && !spacePressed(),
             }}
             style={{
               width: `${vpSize().width}px`,

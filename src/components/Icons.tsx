@@ -676,3 +676,19 @@ export const IconMoreHorizontal = (p: IconProps) => (
     <circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none" />
   </svg>
 );
+
+export const IconLaserDot = (p: IconProps) => (
+  <svg {...baseProps(p.size)} class={p.class}>
+    <circle cx="12" cy="12" r="3" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="12" r="6.5" stroke-opacity="0.55" />
+    <path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.5 1.5M17.2 17.2l1.5 1.5M18.7 5.3l-1.5 1.5M6.8 17.2l-1.5 1.5" />
+  </svg>
+);
+
+export const IconLaserLine = (p: IconProps) => (
+  <svg {...baseProps(p.size)} class={p.class}>
+    <path d="M3.5 18.5c2.2-1 4.2-4.8 6.5-5.2 2.2-.4 3.2 2.5 5.3 1.4 1.3-.7 2.2-2.6 3.2-4.7" />
+    <circle cx="19" cy="9" r="2.4" fill="currentColor" stroke="none" />
+    <path d="M19 3.8v1.8M22.5 9h-1.6M21.4 5.8l-1.1 1.1" />
+  </svg>
+);

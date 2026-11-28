@@ -20,6 +20,8 @@ import {
   type CanvasOcclusionItem,
   type CanvasTextItem,
   type DrawingTool,
+  type LaserFadePreset,
+  type LaserMode,
   type PaperPattern,
   type PenStyle,
 } from '../types';
@@ -107,6 +109,11 @@ import {
   type RulerState,
 } from '../utils/ruler';
 import {
+  DEFAULT_LASER_COLORS,
+  LASER_FADE_PRESETS,
+  LASER_SIZE_PRESETS,
+} from '../utils/laserPointer';
+import {
   IconArrow,
   IconBallpointPen,
   IconBidirectional,
@@ -124,6 +131,8 @@ import {
   IconFountainPen,
   IconHighlighter,
   IconImage,
+  IconLaserDot,
+  IconLaserLine,
   IconLasso,
   IconLine,
   IconOcclusion,
@@ -168,10 +177,11 @@ const DEFAULT_HIGHLIGHTER_COLORS = [
 ] as const;
 
 const COLOR_LABEL_MAP = new Map<string, string>(
-  [...DEFAULT_PEN_COLORS, ...DEFAULT_HIGHLIGHTER_COLORS].map((c) => [
-    c.value.toLowerCase(),
-    c.label,
-  ])
+  [
+    ...DEFAULT_PEN_COLORS,
+    ...DEFAULT_HIGHLIGHTER_COLORS,
+    ...DEFAULT_LASER_COLORS,
+  ].map((c) => [c.value.toLowerCase(), c.label])
 );
 
 function getColorLabel(value: string): string {
@@ -289,6 +299,32 @@ const FOUNTAIN_ANGLE_KEY = 'solid-notes:fountain-nib-angle';
 const FOUNTAIN_FLATNESS_KEY = 'solid-notes:fountain-flatness';
 const BRUSH_DYNAMICS_KEY = 'solid-notes:brush-dynamics';
 const SHAPE_TOOL_KEY = 'solid-notes:shape-tool';
+const LASER_COLOR_KEY = 'solid-notes:laser-color';
+const LASER_PALETTE_KEY = 'solid-notes:laser-palette';
+const LASER_COLOR_INDEX_KEY = 'solid-notes:laser-color-index';
+const LASER_MODE_KEY = 'solid-notes:laser-mode';
+const LASER_SIZE_KEY = 'solid-notes:laser-size';
+const LASER_FADE_KEY = 'solid-notes:laser-fade';
+
+function loadStoredLaserMode(): LaserMode {
+  try {
+    const raw = localStorage.getItem(LASER_MODE_KEY);
+    if (raw === 'dot' || raw === 'line') return raw;
+  } catch {
+    // ignore
+  }
+  return 'dot';
+}
+
+function loadStoredLaserFade(): LaserFadePreset {
+  try {
+    const raw = localStorage.getItem(LASER_FADE_KEY);
+    if (raw === 'short' || raw === 'medium' || raw === 'long') return raw;
+  } catch {
+    // ignore
+  }
+  return 'medium';
+}
 
 function loadStoredShapeTool(): ShapeTool {
   try {
@@ -448,6 +484,12 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     false,
     HIGHLIGHTER_COLOR_KEY
   );
+  const initialLaserPalette = loadStoredPalette(
+    LASER_PALETTE_KEY,
+    DEFAULT_LASER_COLORS,
+    false,
+    LASER_COLOR_KEY
+  );
 
   const [penPalette, setPenPalette] = createSignal<string[]>(initialPenPalette);
   const [penColorIndex, setPenColorIndex] = createSignal<number>(
@@ -464,6 +506,20 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       false
     )
   );
+  const [laserPalette, setLaserPalette] = createSignal<string[]>(initialLaserPalette);
+  const [laserColorIndex, setLaserColorIndex] = createSignal<number>(
+    loadStoredColorIndex(
+      LASER_COLOR_INDEX_KEY,
+      initialLaserPalette,
+      LASER_COLOR_KEY,
+      false
+    )
+  );
+  const [laserMode, setLaserMode] = createSignal<LaserMode>(loadStoredLaserMode());
+  const [laserSize, setLaserSize] = createSignal<number>(
+    loadStoredNumber(LASER_SIZE_KEY, 10, 4, 28)
+  );
+  const [laserFade, setLaserFade] = createSignal<LaserFadePreset>(loadStoredLaserFade());
 
   const penColor = createMemo(
     () => penPalette()[penColorIndex()] ?? DEFAULT_PEN_COLORS[0].value
@@ -471,17 +527,26 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   const highlighterColor = createMemo(
     () => highlighterPalette()[highlighterColorIndex()] ?? DEFAULT_HIGHLIGHTER_COLORS[0].value
   );
+  const laserColor = createMemo(
+    () => laserPalette()[laserColorIndex()] ?? DEFAULT_LASER_COLORS[0].value
+  );
 
   createEffect(() => saveStorageValue(PEN_PALETTE_KEY, JSON.stringify(penPalette())));
   createEffect(() =>
     saveStorageValue(HIGHLIGHTER_PALETTE_KEY, JSON.stringify(highlighterPalette()))
   );
+  createEffect(() => saveStorageValue(LASER_PALETTE_KEY, JSON.stringify(laserPalette())));
   createEffect(() => saveStorageValue(PEN_COLOR_INDEX_KEY, String(penColorIndex())));
   createEffect(() =>
     saveStorageValue(HIGHLIGHTER_COLOR_INDEX_KEY, String(highlighterColorIndex()))
   );
+  createEffect(() => saveStorageValue(LASER_COLOR_INDEX_KEY, String(laserColorIndex())));
   createEffect(() => saveStorageValue(PEN_COLOR_KEY, penColor()));
   createEffect(() => saveStorageValue(HIGHLIGHTER_COLOR_KEY, highlighterColor()));
+  createEffect(() => saveStorageValue(LASER_COLOR_KEY, laserColor()));
+  createEffect(() => saveStorageValue(LASER_MODE_KEY, laserMode()));
+  createEffect(() => saveStorageValue(LASER_SIZE_KEY, String(laserSize())));
+  createEffect(() => saveStorageValue(LASER_FADE_KEY, laserFade()));
 
   const [penStyle, setPenStyle] = createSignal<PenStyle>(loadStoredPenStyle());
   const [penWidths, setPenWidths] = createSignal<Record<PenStyle, number>>(
@@ -552,6 +617,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
 
   const [penMenuOpen, setPenMenuOpen] = createSignal<boolean>(false);
   const [shapeMenuOpen, setShapeMenuOpen] = createSignal<boolean>(false);
+  const [laserMenuOpen, setLaserMenuOpen] = createSignal<boolean>(false);
   const [moreToolsMenuOpen, setMoreToolsMenuOpen] = createSignal<boolean>(false);
   const [activeShapeTool, setActiveShapeTool] = createSignal<ShapeTool>(
     loadStoredShapeTool()
@@ -752,7 +818,12 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     setStudyFocusedId(null);
     setOcclusionDisplayMode('study');
     setOcclusionPracticeDraw(true);
-    if (tool() === 'occlusion' || tool() === 'select' || tool() === 'lasso') {
+    if (
+      tool() === 'occlusion' ||
+      tool() === 'select' ||
+      tool() === 'lasso' ||
+      tool() === 'laser'
+    ) {
       setTool('pen');
     }
     if (options?.clearInk !== false) {
@@ -902,6 +973,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   let infiniteHandle: InfiniteCanvasHandle | null = null;
   let penMenuRef: HTMLDivElement | undefined;
   let shapeMenuRef: HTMLDivElement | undefined;
+  let laserMenuRef: HTMLDivElement | undefined;
   let moreToolsMenuRef: HTMLDivElement | undefined;
   let paperMenuRef: HTMLDivElement | undefined;
   let sizeMenuRef: HTMLDivElement | undefined;
@@ -967,11 +1039,14 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   const activeColor = createMemo(() => {
     const ed = editingText();
     if (ed) return ed.item.color;
-    return tool() === 'highlighter' ? highlighterColor() : penColor();
+    if (tool() === 'highlighter') return highlighterColor();
+    if (tool() === 'laser') return laserColor();
+    return penColor();
   });
 
   const activeSlotIndex = createMemo(() => {
     if (tool() === 'highlighter') return highlighterColorIndex();
+    if (tool() === 'laser') return laserColorIndex();
     const ed = editingText();
     if (!ed) return penColorIndex();
     const edColor = ed.item.color.toLowerCase();
@@ -984,7 +1059,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   });
 
   const isEditingUnlistedTextColor = createMemo(() => {
-    if (tool() === 'highlighter') return false;
+    if (tool() === 'highlighter' || tool() === 'laser') return false;
     const ed = editingText();
     if (!ed) return false;
     const edColor = ed.item.color.toLowerCase();
@@ -994,6 +1069,8 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   const selectColorSlot = (index: number) => {
     if (tool() === 'highlighter') {
       setHighlighterColorIndex(index);
+    } else if (tool() === 'laser') {
+      setLaserColorIndex(index);
     } else {
       setPenColorIndex(index);
       const chosen = penPalette()[index] ?? DEFAULT_PEN_COLORS[0].value;
@@ -1011,6 +1088,11 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       setHighlighterPalette((prev) =>
         prev.map((c, i) => (i === idx ? normalized : c))
       );
+    } else if (tool() === 'laser') {
+      const idx = laserColorIndex();
+      setLaserPalette((prev) =>
+        prev.map((c, i) => (i === idx ? normalized : c))
+      );
     } else {
       const idx = activeSlotIndex();
       setPenColorIndex(idx);
@@ -1026,15 +1108,23 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
 
   const selectedSlotDefault = createMemo(() => {
     const idx = activeSlotIndex();
-    return tool() === 'highlighter'
-      ? DEFAULT_HIGHLIGHTER_COLORS[idx] ?? DEFAULT_HIGHLIGHTER_COLORS[0]
-      : DEFAULT_PEN_COLORS[idx] ?? DEFAULT_PEN_COLORS[0];
+    if (tool() === 'highlighter') {
+      return DEFAULT_HIGHLIGHTER_COLORS[idx] ?? DEFAULT_HIGHLIGHTER_COLORS[0];
+    }
+    if (tool() === 'laser') {
+      return DEFAULT_LASER_COLORS[idx] ?? DEFAULT_LASER_COLORS[0];
+    }
+    return DEFAULT_PEN_COLORS[idx] ?? DEFAULT_PEN_COLORS[0];
   });
 
   const canResetSelectedColor = createMemo(() => {
     const idx = activeSlotIndex();
     const currentVal =
-      tool() === 'highlighter' ? highlighterPalette()[idx] : penPalette()[idx];
+      tool() === 'highlighter'
+        ? highlighterPalette()[idx]
+        : tool() === 'laser'
+          ? laserPalette()[idx]
+          : penPalette()[idx];
     const defVal = selectedSlotDefault().value;
     return currentVal?.toLowerCase() !== defVal.toLowerCase();
   });
@@ -1044,6 +1134,10 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     const defVal = selectedSlotDefault().value;
     if (tool() === 'highlighter') {
       setHighlighterPalette((prev) =>
+        prev.map((c, i) => (i === idx ? defVal : c))
+      );
+    } else if (tool() === 'laser') {
+      setLaserPalette((prev) =>
         prev.map((c, i) => (i === idx ? defVal : c))
       );
     } else {
@@ -1061,6 +1155,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   const activeWidth = createMemo(() => {
     if (tool() === 'highlighter') return highlighterWidth();
     if (tool() === 'eraser') return eraserSize();
+    if (tool() === 'laser') return laserSize();
     if (tool() === 'text' || tool() === 'scribble') {
       return editingText()?.item.fontSize ?? textFontSize();
     }
@@ -1073,6 +1168,8 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       setHighlighterWidth(w);
     } else if (tool() === 'eraser') {
       setEraserSize(w);
+    } else if (tool() === 'laser') {
+      setLaserSize(w);
     } else if (tool() === 'text' || tool() === 'scribble') {
       setTextFontSize(w);
       const ed = editingText();
@@ -1087,7 +1184,11 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   };
 
   const activeSizePresets = createMemo(() =>
-    tool() === 'pen' ? penStyleConfig().sizePresets : SHAPE_SIZES
+    tool() === 'pen'
+      ? penStyleConfig().sizePresets
+      : tool() === 'laser'
+        ? LASER_SIZE_PRESETS
+        : SHAPE_SIZES
   );
 
   const resolvedPenPreviewColor = createMemo(() =>
@@ -1207,6 +1308,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
         setPaperMenuOpen(false);
         setPenMenuOpen(false);
         setShapeMenuOpen(false);
+        setLaserMenuOpen(false);
         setMoreToolsMenuOpen(false);
         setRulerActiveEdge(null);
       }
@@ -2027,6 +2129,9 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       if (shapeMenuOpen() && shapeMenuRef && !shapeMenuRef.contains(e.target as Node)) {
         setShapeMenuOpen(false);
       }
+      if (laserMenuOpen() && laserMenuRef && !laserMenuRef.contains(e.target as Node)) {
+        setLaserMenuOpen(false);
+      }
       if (moreToolsMenuOpen() && moreToolsMenuRef && !moreToolsMenuRef.contains(e.target as Node)) {
         setMoreToolsMenuOpen(false);
       }
@@ -2048,6 +2153,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
         }
         if (penMenuOpen()) setPenMenuOpen(false);
         if (shapeMenuOpen()) setShapeMenuOpen(false);
+        if (laserMenuOpen()) setLaserMenuOpen(false);
         if (moreToolsMenuOpen()) setMoreToolsMenuOpen(false);
         if (paperMenuOpen()) setPaperMenuOpen(false);
         if (sizeMenuOpen()) setSizeMenuOpen(false);
@@ -2073,6 +2179,33 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       ) {
         e.preventDefault();
         toggleRuler();
+        return;
+      }
+
+      if (
+        !isEditable &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'l'
+      ) {
+        e.preventDefault();
+        if (tool() === 'laser') {
+          const nextMode: LaserMode = laserMode() === 'dot' ? 'line' : 'dot';
+          setLaserMode(nextMode);
+          props.store.showToast(
+            nextMode === 'dot'
+              ? 'Laserpointer: Punkt'
+              : 'Laserpointer: Linie (nachleuchtend)'
+          );
+        } else {
+          selectTool('laser');
+          props.store.showToast(
+            laserMode() === 'dot'
+              ? 'Laserpointer aktiv (Punkt) · Taste L wechselt zu Linie'
+              : 'Laserpointer aktiv (Linie) · Taste L wechselt zu Punkt'
+          );
+        }
         return;
       }
 
@@ -2288,6 +2421,9 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     if (!isShapeTool(nextTool)) {
       setShapeMenuOpen(false);
     }
+    if (nextTool !== 'laser') {
+      setLaserMenuOpen(false);
+    }
     if (nextTool === 'scribble') {
       openDefaultScribbleBox();
       props.store.showToast(
@@ -2302,10 +2438,17 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     setShapeMenuOpen(false);
   };
 
+  const selectLaserMode = (mode: LaserMode) => {
+    setLaserMode(mode);
+    selectTool('laser');
+    setLaserMenuOpen(false);
+  };
+
   const toggleRuler = () => {
     const currentlyVisible = rulerState().visible;
     setPenMenuOpen(false);
     setShapeMenuOpen(false);
+    setLaserMenuOpen(false);
     setMoreToolsMenuOpen(false);
     setPaperMenuOpen(false);
     setSizeMenuOpen(false);
@@ -2376,6 +2519,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     const alreadyActive = tool() === 'pen' && penStyle() === style;
     if (alreadyActive) {
       setShapeMenuOpen(false);
+      setLaserMenuOpen(false);
       setMoreToolsMenuOpen(false);
       setPaperMenuOpen(false);
       setSizeMenuOpen(false);
@@ -2404,6 +2548,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     if (!note() || !page()) return;
     setPenMenuOpen(false);
     setShapeMenuOpen(false);
+    setLaserMenuOpen(false);
     setMoreToolsMenuOpen(false);
     setPaperMenuOpen(false);
     setSizeMenuOpen(false);
@@ -2484,7 +2629,11 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   };
 
   const colorPalette = createMemo(() =>
-    tool() === 'highlighter' ? highlighterPalette() : penPalette()
+    tool() === 'highlighter'
+      ? highlighterPalette()
+      : tool() === 'laser'
+        ? laserPalette()
+        : penPalette()
   );
 
   const hasCanvasContent = createMemo(
@@ -2507,6 +2656,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
         if (editingText()) commitEditingText();
         setPenMenuOpen(false);
         setShapeMenuOpen(false);
+        setLaserMenuOpen(false);
         setMoreToolsMenuOpen(false);
         setSizeMenuOpen(false);
         setPaperMenuOpen(false);
@@ -2518,6 +2668,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       openSizeMenu: () => {
         setPenMenuOpen(false);
         setShapeMenuOpen(false);
+        setLaserMenuOpen(false);
         setMoreToolsMenuOpen(false);
         setPaperMenuOpen(false);
         setSizeMenuOpen(true);
@@ -2525,6 +2676,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       openPaperMenu: () => {
         setPenMenuOpen(false);
         setShapeMenuOpen(false);
+        setLaserMenuOpen(false);
         setMoreToolsMenuOpen(false);
         setSizeMenuOpen(false);
         setPaperMenuOpen(true);
@@ -2672,6 +2824,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                 }}
                 onClick={() => {
                   setShapeMenuOpen(false);
+                  setLaserMenuOpen(false);
                   setMoreToolsMenuOpen(false);
                   setPaperMenuOpen(false);
                   setSizeMenuOpen(false);
@@ -2908,6 +3061,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                 onClick={() => {
                   if (isShapeTool(tool())) {
                     setPenMenuOpen(false);
+                    setLaserMenuOpen(false);
                     setMoreToolsMenuOpen(false);
                     setPaperMenuOpen(false);
                     setSizeMenuOpen(false);
@@ -2941,6 +3095,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                 }}
                 onClick={() => {
                   setPenMenuOpen(false);
+                  setLaserMenuOpen(false);
                   setMoreToolsMenuOpen(false);
                   setPaperMenuOpen(false);
                   setSizeMenuOpen(false);
@@ -3033,6 +3188,166 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
             <IconText size={15} />
           </button>
 
+          {/* Laser Pointer Split-Button + Popover (Punkt & Linie) */}
+          <div class="paper-menu-anchor laser-menu-anchor" ref={laserMenuRef}>
+            <div
+              class="shape-tool-group laser-tool-group"
+              classList={{ 'is-laser-active': tool() === 'laser' }}
+              style={{ '--laser-accent': laserColor() }}
+              role="group"
+              aria-label="Laserpointer"
+            >
+              <button
+                type="button"
+                class="tool-btn shape-main-btn laser-main-btn"
+                classList={{ 'is-active': tool() === 'laser' }}
+                onPointerDown={(e) => {
+                  if (tool() === 'scribble' || editingText()) e.preventDefault();
+                }}
+                onClick={() => {
+                  if (tool() === 'laser') {
+                    setPenMenuOpen(false);
+                    setShapeMenuOpen(false);
+                    setMoreToolsMenuOpen(false);
+                    setPaperMenuOpen(false);
+                    setSizeMenuOpen(false);
+                    setLaserMenuOpen((v) => !v);
+                  } else {
+                    setLaserMenuOpen(false);
+                    selectTool('laser');
+                  }
+                }}
+                title={
+                  tool() === 'laser'
+                    ? `Laserpointer (${laserMode() === 'dot' ? 'Punkt' : 'Linie'}) aktiv — nochmal tippen für Optionen (Taste L wechselt Modus)`
+                    : `Laserpointer (${laserMode() === 'dot' ? 'Punkt' : 'Linie'}) · Taste L`
+                }
+                aria-label={`Laserpointer: ${laserMode() === 'dot' ? 'Punkt' : 'Linie'}`}
+                aria-pressed={tool() === 'laser'}
+              >
+                {laserMode() === 'dot' ? (
+                  <IconLaserDot size={15} />
+                ) : (
+                  <IconLaserLine size={15} />
+                )}
+              </button>
+              <button
+                type="button"
+                class="pen-options-trigger shape-options-trigger"
+                classList={{ 'is-open': laserMenuOpen() }}
+                onPointerDown={(e) => {
+                  if (tool() === 'scribble' || editingText()) e.preventDefault();
+                }}
+                onClick={() => {
+                  setPenMenuOpen(false);
+                  setShapeMenuOpen(false);
+                  setMoreToolsMenuOpen(false);
+                  setPaperMenuOpen(false);
+                  setSizeMenuOpen(false);
+                  if (tool() !== 'laser') selectTool('laser');
+                  setLaserMenuOpen((v) => !v);
+                }}
+                title="Laserpointer-Optionen (Punkt, Linie, Nachleuchtdauer)"
+                aria-label="Laserpointer-Optionen öffnen"
+                aria-expanded={laserMenuOpen()}
+              >
+                <IconChevronDown size={12} />
+              </button>
+            </div>
+
+            <Show when={laserMenuOpen()}>
+              <div
+                class="paper-popover shape-popover laser-popover"
+                role="dialog"
+                aria-label="Laserpointer konfigurieren"
+              >
+                <div class="paper-popover-header">
+                  <span>Laserpointer</span>
+                  <button
+                    type="button"
+                    class="icon-btn-xs"
+                    onClick={() => setLaserMenuOpen(false)}
+                    aria-label="Schließen"
+                  >
+                    <IconX size={14} />
+                  </button>
+                </div>
+
+                <div class="shape-option-grid laser-mode-grid">
+                  <button
+                    type="button"
+                    class="shape-option-card laser-option-card"
+                    classList={{ 'is-active': laserMode() === 'dot' }}
+                    style={{ '--laser-accent': laserColor() }}
+                    onClick={() => selectLaserMode('dot')}
+                  >
+                    <span class="shape-option-icon">
+                      <IconLaserDot size={18} />
+                    </span>
+                    <span class="shape-option-label">Punkt</span>
+                    <span class="shape-option-desc">Leuchtpunkt zum Zeigen</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="shape-option-card laser-option-card"
+                    classList={{ 'is-active': laserMode() === 'line' }}
+                    style={{ '--laser-accent': laserColor() }}
+                    onClick={() => selectLaserMode('line')}
+                  >
+                    <span class="shape-option-icon">
+                      <IconLaserLine size={18} />
+                    </span>
+                    <span class="shape-option-label">Linie</span>
+                    <span class="shape-option-desc">Nachleuchtende Spur</span>
+                  </button>
+                </div>
+
+                <Show when={laserMode() === 'line'}>
+                  <div class="shape-width-row">
+                    <span class="paper-section-label">Nachleuchten</span>
+                    <div class="shape-width-pills">
+                      <For each={LASER_FADE_PRESETS}>
+                        {(preset) => (
+                          <button
+                            type="button"
+                            class="mini-reset-btn"
+                            classList={{ 'is-active': laserFade() === preset.id }}
+                            onClick={() => setLaserFade(preset.id)}
+                          >
+                            {preset.label}
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </div>
+                </Show>
+
+                <div class="shape-width-row">
+                  <span class="paper-section-label">Größe</span>
+                  <div class="shape-width-pills">
+                    <For each={LASER_SIZE_PRESETS}>
+                      {(preset) => (
+                        <button
+                          type="button"
+                          class="mini-reset-btn"
+                          classList={{ 'is-active': Math.abs(laserSize() - preset.value) < 1.2 }}
+                          onClick={() => setLaserSize(preset.value)}
+                        >
+                          {preset.label}
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </div>
+
+                <div class="pen-ballpoint-hint">
+                  Verblasst automatisch und verändert deine Notiz nicht. Taste <strong>L</strong>{' '}
+                  wechselt direkt zwischen Punkt &amp; Linie.
+                </div>
+              </div>
+            </Show>
+          </div>
+
           {/* Secondary Tools & Insert Quick-Menu (+ / Active Secondary Tool) */}
           <div class="paper-menu-anchor more-tools-anchor" ref={moreToolsMenuRef}>
             <button
@@ -3049,6 +3364,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
               onClick={() => {
                 setPenMenuOpen(false);
                 setShapeMenuOpen(false);
+                setLaserMenuOpen(false);
                 setPaperMenuOpen(false);
                 setSizeMenuOpen(false);
                 setMoreToolsMenuOpen((v) => !v);
@@ -3223,7 +3539,38 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
 
         <div class="toolbar-divider" />
 
-        {/* Contextual Controls (ONLY shown when Lasso clipboard, Scribble, or Occlusion tool is active) */}
+        {/* Contextual Controls (ONLY shown when Lasso clipboard, Laser, Scribble, or Occlusion tool is active) */}
+        <Show when={tool() === 'laser'}>
+          <div
+            class="toolbar-group laser-mode-switch"
+            style={{ '--laser-accent': laserColor() }}
+            role="group"
+            aria-label="Laserpointer-Modus"
+          >
+            <button
+              type="button"
+              class="laser-mode-btn"
+              classList={{ 'is-active': laserMode() === 'dot' }}
+              onClick={() => setLaserMode('dot')}
+              title="Laserpunkt (Punkt)"
+            >
+              <IconLaserDot size={13} />
+              <span>Punkt</span>
+            </button>
+            <button
+              type="button"
+              class="laser-mode-btn"
+              classList={{ 'is-active': laserMode() === 'line' }}
+              onClick={() => setLaserMode('line')}
+              title="Laserlinie (Spur verblasst automatisch)"
+            >
+              <IconLaserLine size={13} />
+              <span>Linie</span>
+            </button>
+          </div>
+          <div class="toolbar-divider" />
+        </Show>
+
         <Show when={tool() === 'lasso' && getLassoClipboard()}>
           <div class="toolbar-group">
             <button
@@ -3325,11 +3672,19 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                   : activeColor()
               }
               isCustomActive={isEditingUnlistedTextColor()}
-              palette={tool() === 'highlighter' ? 'highlighter' : 'ink'}
+              palette={
+                tool() === 'highlighter'
+                  ? 'highlighter'
+                  : tool() === 'laser'
+                    ? 'laser'
+                    : 'ink'
+              }
               title={
                 tool() === 'highlighter'
                   ? 'Textmarker-Farbe ändern'
-                  : 'Stiftfarbe ändern'
+                  : tool() === 'laser'
+                    ? 'Laserpointer-Farbe ändern'
+                    : 'Stiftfarbe ändern'
               }
               onReset={canResetSelectedColor() ? resetSelectedColorSlot : undefined}
               resetLabel={selectedSlotDefault().value === 'auto' ? 'Auto' : 'Standard'}
@@ -3337,6 +3692,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
               onOpen={() => {
                 setPenMenuOpen(false);
                 setShapeMenuOpen(false);
+                setLaserMenuOpen(false);
                 setMoreToolsMenuOpen(false);
                 setPaperMenuOpen(false);
                 setSizeMenuOpen(false);
@@ -3362,15 +3718,23 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                   <button
                     type="button"
                     class="size-dot-btn"
-                    classList={{ 'is-active': Math.abs(activeWidth() - preset.value) < 0.45 }}
+                    classList={{
+                      'is-active':
+                        Math.abs(activeWidth() - preset.value) <
+                        (tool() === 'laser' ? 1.2 : 0.45),
+                    }}
                     onClick={() => setActiveWidth(preset.value)}
-                    title={`Strichstärke ${preset.label} (${preset.value} px)`}
+                    title={
+                      tool() === 'laser'
+                        ? `Lasergröße ${preset.label}`
+                        : `Strichstärke ${preset.label} (${preset.value} px)`
+                    }
                   >
                     <span
                       class="size-dot"
                       style={{
-                        width: `${Math.min(13, 3 + preset.value * 0.72)}px`,
-                        height: `${Math.min(13, 3 + preset.value * 0.72)}px`,
+                        width: `${Math.min(13, tool() === 'laser' ? 3 + preset.value * 0.42 : 3 + preset.value * 0.72)}px`,
+                        height: `${Math.min(13, tool() === 'laser' ? 3 + preset.value * 0.42 : 3 + preset.value * 0.72)}px`,
                       }}
                     />
                   </button>
@@ -3395,22 +3759,26 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                   ? 12
                   : tool() === 'eraser'
                     ? 8
-                    : tool() === 'text' || tool() === 'scribble'
-                      ? 14
-                      : tool() === 'pen'
-                        ? penStyleConfig().minWidth
-                        : 1
+                    : tool() === 'laser'
+                      ? 4
+                      : tool() === 'text' || tool() === 'scribble'
+                        ? 14
+                        : tool() === 'pen'
+                          ? penStyleConfig().minWidth
+                          : 1
               }
               max={
                 tool() === 'highlighter'
                   ? 44
                   : tool() === 'eraser'
                     ? 48
-                    : tool() === 'text' || tool() === 'scribble'
-                      ? 56
-                      : tool() === 'pen'
-                        ? penStyleConfig().maxWidth
-                        : 18
+                    : tool() === 'laser'
+                      ? 28
+                      : tool() === 'text' || tool() === 'scribble'
+                        ? 56
+                        : tool() === 'pen'
+                          ? penStyleConfig().maxWidth
+                          : 18
               }
               step={tool() === 'pen' ? penStyleConfig().widthStep : 1}
               value={activeWidth()}
@@ -4110,6 +4478,10 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                 shapeWidth={shapeWidth()}
                 highlighterWidth={highlighterWidth()}
                 eraserSize={eraserSize()}
+                laserMode={laserMode()}
+                laserColor={laserColor()}
+                laserSize={laserSize()}
+                laserFade={laserFade()}
                 textFontSize={textFontSize()}
                 textFontFamily={textFontFamily()}
                 textBold={textBold()}
@@ -4223,6 +4595,10 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                   shapeWidth={shapeWidth()}
                   highlighterWidth={highlighterWidth()}
                   eraserSize={eraserSize()}
+                  laserMode={laserMode()}
+                  laserColor={laserColor()}
+                  laserSize={laserSize()}
+                  laserFade={laserFade()}
                   textFontSize={textFontSize()}
                   textFontFamily={textFontFamily()}
                   textBold={textBold()}
@@ -4270,6 +4646,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                     props.store.setActivePage(targetId);
                     setPenMenuOpen(false);
                     setShapeMenuOpen(false);
+                    setLaserMenuOpen(false);
                     setMoreToolsMenuOpen(false);
                     setPaperMenuOpen(false);
                     setSizeMenuOpen(true);
@@ -4448,15 +4825,17 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
         <span class="pointer-badge" classList={{ 'is-pen': lastPointerType() === 'pen' }}>
           {tool() === 'scribble'
             ? 'Handschrift → Text (Kritzeln)'
-            : tool() === 'lasso'
-              ? lassoSelection()
-                ? `Lasso · ${formatLassoCountLabel(getLassoItemCount(lassoSelection()))}`
-                : 'Lasso · Einkreisen'
-              : tool() === 'pen'
-                ? `${penStyleConfig().label}${rulerState().visible ? ' · Lineal' : ''} · ${pointerTypeLabel()}`
-                : isShapeTool(tool())
-                  ? `${SHAPE_TOOL_LABEL_MAP.get(tool() as ShapeTool) ?? 'Form'} · ${pointerTypeLabel()}`
-                  : `${rulerState().visible ? 'Lineal · ' : ''}${pointerTypeLabel()}`}
+            : tool() === 'laser'
+              ? `Laserpointer (${laserMode() === 'dot' ? 'Punkt' : 'Linie'}) · ${pointerTypeLabel()}`
+              : tool() === 'lasso'
+                ? lassoSelection()
+                  ? `Lasso · ${formatLassoCountLabel(getLassoItemCount(lassoSelection()))}`
+                  : 'Lasso · Einkreisen'
+                : tool() === 'pen'
+                  ? `${penStyleConfig().label}${rulerState().visible ? ' · Lineal' : ''} · ${pointerTypeLabel()}`
+                  : isShapeTool(tool())
+                    ? `${SHAPE_TOOL_LABEL_MAP.get(tool() as ShapeTool) ?? 'Form'} · ${pointerTypeLabel()}`
+                    : `${rulerState().visible ? 'Lineal · ' : ''}${pointerTypeLabel()}`}
         </span>
         <span class="status-spacer" />
         <div class="zoom-controls">
