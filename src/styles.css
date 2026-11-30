@@ -4921,36 +4921,50 @@ body.is-sidebar-dragging * {
   text-overflow: ellipsis;
 }
 
-/* Selected Folder Structure (Hierarchical List incl. Subfolders) */
-.hfs-head-actions {
+/* Launcher View Tabs & Folder List */
+.home-launcher-controls {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
   flex-wrap: wrap;
+  gap: 10px;
 }
 
-.hfs-head-btn {
+.home-view-tabs {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface-alt);
+  gap: 2px;
+}
+
+.home-view-tab {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
+  height: 24px;
   padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
+  border-radius: 7px;
+  border: none;
+  background: transparent;
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 600;
   touch-action: manipulation;
-  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+  transition: background 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .hfs-head-btn:hover {
-    border-color: var(--accent);
-    color: var(--accent);
-    background: var(--accent-soft);
+  .home-view-tab:hover {
+    color: var(--text-primary);
   }
+}
+
+.home-view-tab.is-active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
 }
 
 .home-folder-structure-card {
@@ -4961,14 +4975,33 @@ body.is-sidebar-dragging * {
   overflow: hidden;
 }
 
+.hfs-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--bg-surface-alt);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.hfs-topbar-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.hfs-collapse-btn {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
 .hfs-breadcrumb {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
-  padding: 9px 14px;
-  background: var(--bg-surface-alt);
-  border-bottom: 1px solid var(--border-subtle);
   font-size: 12px;
 }
 
@@ -5235,37 +5268,18 @@ body.is-sidebar-dragging * {
   }
 }
 
-.hfs-inline-create {
+.hfs-divider {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 8px;
-  margin: 4px 6px 6px calc(10px + var(--inline-depth, 1) * 20px);
-  padding: 8px 10px;
-  border-radius: 10px;
-  border: 1px dashed var(--accent);
-  background: var(--bg-surface-alt);
-}
-
-.hfs-inline-create .hfs-icon {
-  margin-right: 0;
-}
-
-.hfs-inline-input {
-  flex: 1;
-  min-width: 150px;
-  height: 30px;
-  padding: 0 9px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  font-size: 13px;
-  outline: none;
-}
-
-.hfs-inline-input:focus {
-  border-color: var(--accent);
+  padding: 8px 10px 4px;
+  margin-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
 }
 
 .hfs-empty-subfolders {
@@ -5391,10 +5405,6 @@ body.is-sidebar-dragging * {
 
   .hfs-meta-pill {
     font-size: 10.5px;
-  }
-
-  .hfs-inline-create {
-    margin-left: 8px;
   }
 }
 

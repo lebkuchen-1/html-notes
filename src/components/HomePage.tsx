@@ -26,6 +26,7 @@ import {
   IconFileUp,
   IconFolder,
   IconFolderPlus,
+  IconGrid,
   IconInfinity,
   IconList,
   IconMaximize,
@@ -46,6 +47,7 @@ interface HomePageProps {
 }
 
 type SortMode = 'custom' | 'updated' | 'created' | 'title';
+type HomeViewMode = 'grid' | 'list';
 
 type FolderStructureRow =
   | {
@@ -67,8 +69,13 @@ type FolderStructureRow =
       depth: number;
       hasCanvas: boolean;
       isInfinite: boolean;
+      folderBadge?: Folder;
       guideColumns: boolean[];
       isLastSibling: boolean;
+    }
+  | {
+      kind: 'divider';
+      label: string;
     };
 
 function compareFolders(a: Folder, b: Folder): number {
@@ -216,28 +223,18 @@ function NotePreviewCanvas(props: {
 }
 
 export function HomePage(props: HomePageProps) {
+  const [viewMode, setViewMode] = createSignal<HomeViewMode>('grid');
   const [sortMode, setSortMode] = createSignal<SortMode>('updated');
-  const [treeSortMode, setTreeSortMode] = createSignal<SortMode>('custom');
   const [creatingFolder, setCreatingFolder] = createSignal(false);
   const [folderName, setFolderName] = createSignal('');
   const [folderColor, setFolderColor] = createSignal<string>(FOLDER_COLORS[0]);
   const [isHomeDragOver, setIsHomeDragOver] = createSignal(false);
   const [collapsedTreeIds, setCollapsedTreeIds] = createSignal<Set<string>>(new Set());
   const [includeSubfolderNotes, setIncludeSubfolderNotes] = createSignal(true);
-  const [inlineSubfolderParentId, setInlineSubfolderParentId] = createSignal<string | null>(null);
-  const [inlineSubfolderName, setInlineSubfolderName] = createSignal('');
-  const [inlineSubfolderColor, setInlineSubfolderColor] = createSignal<string>(FOLDER_COLORS[0]);
   let homeImportInputRef: HTMLInputElement | undefined;
 
   const homeFilter = () => props.store.filterMode();
   const homeFolderId = () => props.store.selectedFolderId();
-
-  createEffect(() => {
-    void homeFolderId();
-    void homeFilter();
-    setInlineSubfolderParentId(null);
-    setInlineSubfolderName('');
-  });
 
   const handleFilesForImportDialog = (files: File[]) => {
     const payload = createFilesQuickImportPayload(files);
@@ -466,40 +463,64 @@ export function HomePage(props: HomePageProps) {
     return folderMetrics().get(sel.id)?.subfolderCount ?? 0;
   });
 
-  const collapsibleSubfolderIds = createMemo(() => {
-    const sel = selectedFolder();
-    if (!sel) return [] as string[];
+  const collapsibleTreeFolderIds = createMemo(() => {
+    const filter = homeFilter();
     const childrenMap = childrenByParent();
     const notesMap = notesByFolder();
     const ids: string[] = [];
-    const visited = new Set<string>([sel.id]);
-    const walk = (parentId: string, depth: number) => {
-      const children = childrenMap.get(parentId) ?? [];
-      for (const child of children) {
-        if (visited.has(child.id)) continue;
-        visited.add(child.id);
-        const hasChildFolders = (childrenMap.get(child.id) ?? []).length > 0;
-        const hasDirectNotes = (notesMap.get(child.id) ?? []).length > 0;
-        if (depth >= 1 && (hasChildFolders || hasDirectNotes)) {
-          ids.push(child.id);
+
+    if (filter === 'folder') {
+      const sel = selectedFolder();
+      if (!sel) return ids;
+      const visited = new Set<string>([sel.id]);
+      const walk = (parentId: string, depth: number) => {
+        const children = childrenMap.get(parentId) ?? [];
+        for (const child of children) {
+          if (visited.has(child.id)) continue;
+          visited.add(child.id);
+          const hasChildFolders = (childrenMap.get(child.id) ?? []).length > 0;
+          const hasDirectNotes = (notesMap.get(child.id) ?? []).length > 0;
+          if (depth >= 1 && (hasChildFolders || hasDirectNotes)) {
+            ids.push(child.id);
+          }
+          walk(child.id, depth + 1);
         }
-        walk(child.id, depth + 1);
-      }
-    };
-    walk(sel.id, 1);
+      };
+      walk(sel.id, 1);
+      return ids;
+    }
+
+    if (filter === 'all') {
+      const visited = new Set<string>();
+      const walk = (parentId: string | null) => {
+        const children = childrenMap.get(parentId) ?? [];
+        for (const child of children) {
+          if (visited.has(child.id)) continue;
+          visited.add(child.id);
+          const hasChildFolders = (childrenMap.get(child.id) ?? []).length > 0;
+          const hasDirectNotes = (notesMap.get(child.id) ?? []).length > 0;
+          if (hasChildFolders || hasDirectNotes) {
+            ids.push(child.id);
+          }
+          walk(child.id);
+        }
+      };
+      walk(null);
+      return ids;
+    }
+
     return ids;
   });
 
-  const allSubfoldersCollapsed = createMemo(() => {
-    const ids = collapsibleSubfolderIds();
+  const allTreeFoldersCollapsed = createMemo(() => {
+    const ids = collapsibleTreeFolderIds();
     if (ids.length === 0) return false;
     const collapsed = collapsedTreeIds();
     return ids.every((id) => collapsed.has(id));
   });
 
-  const selectedFolderTreeRows = createMemo<FolderStructureRow[]>(() => {
-    const sel = selectedFolder();
-    if (!sel) return [];
+  const listTreeRows = createMemo<FolderStructureRow[]>(() => {
+    const filter = homeFilter();
     const childrenMap = childrenByParent();
     const notesMap = notesByFolder();
     const direct = directNoteCounts();
@@ -507,8 +528,49 @@ export function HomePage(props: HomePageProps) {
     const collapsed = collapsedTreeIds();
     const q = props.store.searchQuery().trim().toLowerCase();
     const defaultCanvasMode = props.store.settings().canvasMode;
+    const sort = sortMode();
+    const fMap = folderMap();
     const rows: FolderStructureRow[] = [];
-    const visited = new Set<string>([sel.id]);
+
+    const makeNoteRow = (
+      note: Note,
+      depth: number,
+      guideColumns: boolean[],
+      isLastSibling: boolean,
+      showFolderBadge = false
+    ): Extract<FolderStructureRow, { kind: 'note' }> => {
+      const hasCanvas = note.pages.some(
+        (p) => p.strokes.length > 0 || p.texts.length > 0 || p.images.length > 0
+      );
+      const isInfinite = (note.settings?.canvasMode ?? defaultCanvasMode) === 'infinite';
+      return {
+        kind: 'note',
+        note,
+        depth,
+        hasCanvas,
+        isInfinite,
+        folderBadge:
+          showFolderBadge && note.folderId ? fMap.get(note.folderId) : undefined,
+        guideColumns,
+        isLastSibling,
+      };
+    };
+
+    if (filter === 'pinned' || filter === 'unfiled') {
+      const flat = visibleNotes();
+      flat.forEach((note, index) => {
+        rows.push(
+          makeNoteRow(
+            note,
+            0,
+            [],
+            index === flat.length - 1,
+            filter === 'pinned'
+          )
+        );
+      });
+      return rows;
+    }
 
     const getVisibleFolderNotes = (folderId: string): Note[] => {
       const list = notesMap.get(folderId) ?? [];
@@ -527,8 +589,6 @@ export function HomePage(props: HomePageProps) {
       stack.delete(folder.id);
       return matched;
     };
-
-    const sort = treeSortMode();
 
     const sortFolderList = (list: Folder[]): Folder[] => {
       if (sort === 'custom' || list.length <= 1) return list;
@@ -558,10 +618,12 @@ export function HomePage(props: HomePageProps) {
       });
     };
 
-    const getVisibleChildFolders = (parentId: string): Folder[] => {
+    const getVisibleChildFolders = (parentId: string | null): Folder[] => {
       const children = childrenMap.get(parentId) ?? [];
       const filtered = q
-        ? children.filter((c) => folderHasSearchMatch(c, new Set([parentId])))
+        ? children.filter((c) =>
+            folderHasSearchMatch(c, parentId ? new Set([parentId]) : new Set())
+          )
         : children;
       return sortFolderList(filtered);
     };
@@ -569,28 +631,9 @@ export function HomePage(props: HomePageProps) {
     const getSortedVisibleNotes = (folderId: string): Note[] =>
       sortNoteList(getVisibleFolderNotes(folderId));
 
-    const selChildFolders = getVisibleChildFolders(sel.id);
-    const selDirectNotes = getSortedVisibleNotes(sel.id);
-    const selMetric = metrics.get(sel.id) ?? {
-      totalNotes: 0,
-      subfolderCount: 0,
-      latestUpdatedAt: sel.createdAt,
-    };
-    rows.push({
-      kind: 'folder',
-      folder: sel,
-      depth: 0,
-      hasEntries: selChildFolders.length > 0 || selDirectNotes.length > 0,
-      isExpanded: true,
-      directNotes: direct.get(sel.id) ?? 0,
-      totalNotes: selMetric.totalNotes,
-      subfolderCount: selMetric.subfolderCount,
-      isRoot: true,
-      guideColumns: [],
-      isLastSibling: true,
-    });
+    const visited = new Set<string>();
 
-    const walk = (parentId: string, depth: number, ancestorGuides: boolean[]) => {
+    const walkChildren = (parentId: string, depth: number, ancestorGuides: boolean[]) => {
       const childFolders = getVisibleChildFolders(parentId);
       const childNotes = getSortedVisibleNotes(parentId);
       const totalItems = childFolders.length + childNotes.length;
@@ -603,7 +646,11 @@ export function HomePage(props: HomePageProps) {
         const grandChildNotes = getVisibleFolderNotes(child.id);
         const hasEntries = grandChildFolders.length > 0 || grandChildNotes.length > 0;
         const isExpanded = Boolean(q) || !collapsed.has(child.id);
-        const childMetric = metrics.get(child.id) ?? { totalNotes: 0, subfolderCount: 0 };
+        const childMetric = metrics.get(child.id) ?? {
+          totalNotes: 0,
+          subfolderCount: 0,
+          latestUpdatedAt: child.createdAt,
+        };
         rows.push({
           kind: 'folder',
           folder: child,
@@ -618,30 +665,92 @@ export function HomePage(props: HomePageProps) {
           isLastSibling: isLast,
         });
         if (hasEntries && isExpanded) {
-          walk(child.id, depth + 1, [...ancestorGuides, !isLast]);
+          walkChildren(child.id, depth + 1, [...ancestorGuides, !isLast]);
         }
       });
 
       childNotes.forEach((note, index) => {
         const itemIndex = childFolders.length + index;
         const isLast = itemIndex === totalItems - 1;
-        const hasCanvas = note.pages.some(
-          (p) => p.strokes.length > 0 || p.texts.length > 0 || p.images.length > 0
-        );
-        const isInfinite = (note.settings?.canvasMode ?? defaultCanvasMode) === 'infinite';
-        rows.push({
-          kind: 'note',
-          note,
-          depth,
-          hasCanvas,
-          isInfinite,
-          guideColumns: ancestorGuides,
-          isLastSibling: isLast,
-        });
+        rows.push(makeNoteRow(note, depth, ancestorGuides, isLast));
       });
     };
 
-    walk(sel.id, 1, []);
+    if (filter === 'folder') {
+      const sel = selectedFolder();
+      if (!sel) return rows;
+      visited.add(sel.id);
+      const selChildFolders = getVisibleChildFolders(sel.id);
+      const selDirectNotes = getSortedVisibleNotes(sel.id);
+      const selMetric = metrics.get(sel.id) ?? {
+        totalNotes: 0,
+        subfolderCount: 0,
+        latestUpdatedAt: sel.createdAt,
+      };
+      rows.push({
+        kind: 'folder',
+        folder: sel,
+        depth: 0,
+        hasEntries: selChildFolders.length > 0 || selDirectNotes.length > 0,
+        isExpanded: true,
+        directNotes: direct.get(sel.id) ?? 0,
+        totalNotes: selMetric.totalNotes,
+        subfolderCount: selMetric.subfolderCount,
+        isRoot: true,
+        guideColumns: [],
+        isLastSibling: true,
+      });
+      walkChildren(sel.id, 1, []);
+      return rows;
+    }
+
+    // filter === 'all': render all root folders + subfolders + notes, then unfiled notes
+    const rootFolders = getVisibleChildFolders(null);
+    rootFolders.forEach((folder, index) => {
+      if (visited.has(folder.id)) return;
+      visited.add(folder.id);
+      const childFolders = getVisibleChildFolders(folder.id);
+      const childNotes = getVisibleFolderNotes(folder.id);
+      const hasEntries = childFolders.length > 0 || childNotes.length > 0;
+      const isExpanded = Boolean(q) || !collapsed.has(folder.id);
+      const metric = metrics.get(folder.id) ?? {
+        totalNotes: 0,
+        subfolderCount: 0,
+        latestUpdatedAt: folder.createdAt,
+      };
+      rows.push({
+        kind: 'folder',
+        folder,
+        depth: 0,
+        hasEntries,
+        isExpanded,
+        directNotes: direct.get(folder.id) ?? 0,
+        totalNotes: metric.totalNotes,
+        subfolderCount: metric.subfolderCount,
+        isRoot: false,
+        guideColumns: [],
+        isLastSibling: index === rootFolders.length - 1,
+      });
+      if (hasEntries && isExpanded) {
+        walkChildren(folder.id, 1, []);
+      }
+    });
+
+    const unfiledNotes = sortNoteList(
+      props.store
+        .notes()
+        .filter((n) => (!n.folderId || !fMap.has(n.folderId)) && noteMatchesSearch(n, q))
+        .sort(compareNotesInFolder)
+    );
+    if (unfiledNotes.length > 0) {
+      if (rootFolders.length > 0) {
+        rows.push({ kind: 'divider', label: 'Ohne Ordner' });
+      }
+      unfiledNotes.forEach((note, index) => {
+        rows.push(makeNoteRow(note, 0, [], index === unfiledNotes.length - 1));
+      });
+    }
+
     return rows;
   });
 
@@ -657,10 +766,10 @@ export function HomePage(props: HomePageProps) {
     });
   };
 
-  const toggleAllSubfoldersCollapse = () => {
-    const ids = collapsibleSubfolderIds();
+  const toggleAllTreeFoldersCollapse = () => {
+    const ids = collapsibleTreeFolderIds();
     if (ids.length === 0) return;
-    if (allSubfoldersCollapsed()) {
+    if (allTreeFoldersCollapsed()) {
       setCollapsedTreeIds((prev) => {
         const next = new Set(prev);
         for (const id of ids) next.delete(id);
@@ -673,27 +782,6 @@ export function HomePage(props: HomePageProps) {
         return next;
       });
     }
-  };
-
-  const startInlineSubfolder = (parent: Folder) => {
-    setCollapsedTreeIds((prev) => {
-      if (!prev.has(parent.id)) return prev;
-      const next = new Set(prev);
-      next.delete(parent.id);
-      return next;
-    });
-    setInlineSubfolderParentId(parent.id);
-    setInlineSubfolderName('');
-    setInlineSubfolderColor(parent.color || FOLDER_COLORS[0]);
-  };
-
-  const submitInlineSubfolder = () => {
-    const parentId = inlineSubfolderParentId();
-    const name = inlineSubfolderName().trim();
-    if (!parentId || !name) return;
-    props.store.createFolder(name, inlineSubfolderColor(), parentId, false);
-    setInlineSubfolderName('');
-    setInlineSubfolderParentId(null);
   };
 
   const getFolderPath = (folder: Folder): string => {
@@ -1351,197 +1439,375 @@ export function HomePage(props: HomePageProps) {
             </section>
           </Show>
 
-          {/* Selected Folder Structure (Hierarchical List including Subfolders) */}
-          <Show when={selectedFolder()}>
-            {(activeFolder) => (
-              <section class="home-section">
-                <div class="home-section-head is-wrap">
-                  <h2>
-                    <IconList size={15} />
-                    <span>Ordnerstruktur</span>
-                  </h2>
-                  <div class="hfs-head-actions">
-                    <label class="home-sort-select">
-                      <span>Sortieren:</span>
-                      <select
-                        value={treeSortMode()}
-                        onChange={(e) => setTreeSortMode(e.currentTarget.value as SortMode)}
-                      >
-                        <option value="custom">Nutzersortierung</option>
-                        <option value="updated">Zuletzt bearbeitet</option>
-                        <option value="created">Erstellungsdatum</option>
-                        <option value="title">Titel (A–Z)</option>
-                      </select>
-                    </label>
-                    <Show when={collapsibleSubfolderIds().length > 0}>
-                      <button
-                        type="button"
-                        class="link-btn"
-                        onClick={toggleAllSubfoldersCollapse}
-                      >
-                        {allSubfoldersCollapsed() ? 'Alle aufklappen' : 'Alle einklappen'}
-                      </button>
-                    </Show>
-                    <button
-                      type="button"
-                      class="hfs-head-btn"
-                      onClick={() => startInlineSubfolder(activeFolder())}
-                      title={`Neuen Unterordner in „${activeFolder().name}“ erstellen`}
-                    >
-                      <IconFolderPlus size={13} />
-                      <span>Unterordner</span>
-                    </button>
-                  </div>
+          {/* Pinned Notes Highlight Row (only when showing unfiltered overview) */}
+          <Show
+            when={
+              pinnedNotes().length > 0 &&
+              homeFilter() === 'all' &&
+              !props.store.searchQuery().trim()
+            }
+          >
+            <section class="home-section">
+              <div class="home-section-head">
+                <h2>
+                  <IconPin size={15} filled />
+                  <span>Angepinnt</span>
+                </h2>
+              </div>
+              <div class="home-notes-grid">
+                <For each={pinnedNotes()}>{(note) => renderNoteCard(note)}</For>
+              </div>
+            </section>
+          </Show>
+
+          {/* Unified Notes Launcher (Grid Tab & Ordnerliste Tab with shared Sort) */}
+          <section class="home-section">
+            <div class="home-section-head is-wrap">
+              <div class="home-filter-bar">
+                <button
+                  type="button"
+                  class="home-filter-chip"
+                  classList={{ 'is-active': homeFilter() === 'all' }}
+                  onClick={() => props.store.selectFilterMode('all')}
+                >
+                  Alle Notizen ({props.store.notes().length})
+                </button>
+                <button
+                  type="button"
+                  class="home-filter-chip"
+                  classList={{ 'is-active': homeFilter() === 'pinned' }}
+                  onClick={() => props.store.selectFilterMode('pinned')}
+                >
+                  Angepinnt ({pinnedNotes().length})
+                </button>
+                <Show when={props.store.folders().length > 0}>
+                  <button
+                    type="button"
+                    class="home-filter-chip"
+                    classList={{ 'is-active': homeFilter() === 'unfiled' }}
+                    onClick={() => props.store.selectFilterMode('unfiled')}
+                  >
+                    Ohne Ordner (
+                    {props.store.notes().filter((n) => n.folderId === null).length})
+                  </button>
+                </Show>
+                <Show when={homeFilter() === 'folder' && homeFolderId()}>
+                  {(fid) => (
+                    <span class="home-filter-chip is-active">
+                      Ordner: {folderMap().get(fid())?.name}
+                    </span>
+                  )}
+                </Show>
+                <Show
+                  when={
+                    viewMode() === 'grid' &&
+                    homeFilter() === 'folder' &&
+                    selectedSubfolderCount() > 0
+                  }
+                >
+                  <button
+                    type="button"
+                    class="home-filter-chip is-scope-toggle"
+                    classList={{ 'is-active-soft': includeSubfolderNotes() }}
+                    onClick={() => setIncludeSubfolderNotes((v) => !v)}
+                    title={
+                      includeSubfolderNotes()
+                        ? 'Zeigt Notizen aus diesem Ordner und allen Unterordnern — klicken für nur direkte Notizen'
+                        : 'Zeigt nur direkte Notizen dieses Ordners — klicken um Unterordner einzuschließen'
+                    }
+                  >
+                    {includeSubfolderNotes() ? 'Inkl. Unterordner' : 'Nur dieser Ordner'}
+                  </button>
+                </Show>
+              </div>
+
+              <div class="home-launcher-controls">
+                <div
+                  class="home-view-tabs"
+                  role="tablist"
+                  aria-label="Ansicht wechseln"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    class="home-view-tab"
+                    classList={{ 'is-active': viewMode() === 'grid' }}
+                    aria-selected={viewMode() === 'grid'}
+                    onClick={() => setViewMode('grid')}
+                  >
+                    <IconGrid size={14} />
+                    <span>Grid</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    class="home-view-tab"
+                    classList={{ 'is-active': viewMode() === 'list' }}
+                    aria-selected={viewMode() === 'list'}
+                    onClick={() => setViewMode('list')}
+                  >
+                    <IconList size={14} />
+                    <span>Ordnerliste</span>
+                  </button>
                 </div>
 
+                <label class="home-sort-select">
+                  <span>Sortieren:</span>
+                  <select
+                    value={sortMode()}
+                    onChange={(e) => setSortMode(e.currentTarget.value as SortMode)}
+                  >
+                    <option value="updated">Zuletzt bearbeitet</option>
+                    <option value="custom">Nutzersortierung</option>
+                    <option value="created">Erstellungsdatum</option>
+                    <option value="title">Titel (A–Z)</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <Show
+              when={viewMode() === 'grid'}
+              fallback={
                 <div
                   class="home-folder-structure-card"
-                  style={{ '--folder-color': activeFolder().color }}
+                  style={{
+                    '--folder-color': selectedFolder()?.color ?? 'var(--accent)',
+                  }}
                 >
-                  {/* Breadcrumb Trail */}
-                  <nav class="hfs-breadcrumb" aria-label="Ordnerpfad">
-                    <button
-                      type="button"
-                      class="hfs-crumb"
-                      onClick={() => props.store.selectFilterMode('all')}
-                    >
-                      Alle Ordner
-                    </button>
-                    <For each={selectedFolderTrail()}>
-                      {(crumb, idx) => {
-                        const isCurrent = () => idx() === selectedFolderTrail().length - 1;
-                        return (
-                          <>
-                            <span class="hfs-crumb-sep" aria-hidden="true">
-                              <IconChevronRight size={12} />
-                            </span>
-                            <Show
-                              when={!isCurrent()}
-                              fallback={
-                                <span class="hfs-crumb is-current">
-                                  <span
-                                    class="hfs-crumb-dot"
-                                    style={{ background: crumb.color }}
-                                  />
-                                  <span>{crumb.name}</span>
-                                </span>
-                              }
-                            >
-                              <button
-                                type="button"
-                                class="hfs-crumb"
-                                onClick={() => props.store.selectFolder(crumb.id)}
-                              >
-                                <span
-                                  class="hfs-crumb-dot"
-                                  style={{ background: crumb.color }}
-                                />
-                                <span>{crumb.name}</span>
-                              </button>
-                            </Show>
-                          </>
-                        );
-                      }}
-                    </For>
-                  </nav>
-
-                  {/* Hierarchical Tree List (Folders, Subfolders & Notes) */}
-                  <div
-                    class="hfs-tree"
-                    role="tree"
-                    aria-label="Ordnerstruktur mit Unterordnern und Notizen"
+                  <Show
+                    when={
+                      selectedFolder() ||
+                      (homeFilter() === 'all' && collapsibleTreeFolderIds().length > 0)
+                    }
                   >
-                    <For each={selectedFolderTreeRows()}>
-                      {(row) => {
-                        if (row.kind === 'note') {
-                          const noteTitle = () => row.note.title.trim() || 'Unbenannte Notiz';
-                          return (
-                            <div
-                              class="hfs-row is-note is-clickable"
-                              role="treeitem"
-                              aria-level={row.depth + 1}
-                              onClick={() => props.store.openNote(row.note.id)}
-                              title={noteTitle()}
-                            >
-                              <div class="hfs-left">
-                                <div class="hfs-guides" aria-hidden="true">
-                                  <For each={row.guideColumns}>
-                                    {(hasLine) => (
-                                      <span
-                                        class="hfs-guide-col"
-                                        classList={{ 'has-line': hasLine }}
-                                      />
-                                    )}
-                                  </For>
-                                  <span
-                                    class="hfs-guide-col is-branch"
-                                    classList={{ 'is-last': row.isLastSibling }}
-                                  />
-                                </div>
-
-                                <span class="hfs-toggle-spacer" aria-hidden="true" />
-
-                                <span
-                                  class="hfs-note-icon"
-                                  classList={{ 'is-infinite': row.isInfinite }}
-                                  aria-hidden="true"
-                                >
+                    <div class="hfs-topbar">
+                      <Show
+                        when={selectedFolder()}
+                        fallback={
+                          <span class="hfs-topbar-label">
+                            Alle Ordner &amp; Notizen
+                          </span>
+                        }
+                      >
+                        <nav class="hfs-breadcrumb" aria-label="Ordnerpfad">
+                          <button
+                            type="button"
+                            class="hfs-crumb"
+                            onClick={() => props.store.selectFilterMode('all')}
+                          >
+                            Alle Ordner
+                          </button>
+                          <For each={selectedFolderTrail()}>
+                            {(crumb, idx) => {
+                              const isCurrent = () =>
+                                idx() === selectedFolderTrail().length - 1;
+                              return (
+                                <>
+                                  <span class="hfs-crumb-sep" aria-hidden="true">
+                                    <IconChevronRight size={12} />
+                                  </span>
                                   <Show
-                                    when={row.isInfinite}
+                                    when={!isCurrent()}
                                     fallback={
-                                      <Show
-                                        when={row.hasCanvas}
-                                        fallback={<IconFileText size={14} />}
-                                      >
-                                        <IconPen size={13} />
-                                      </Show>
+                                      <span class="hfs-crumb is-current">
+                                        <span
+                                          class="hfs-crumb-dot"
+                                          style={{ background: crumb.color }}
+                                        />
+                                        <span>{crumb.name}</span>
+                                      </span>
                                     }
                                   >
-                                    <IconInfinity size={14} />
-                                  </Show>
-                                </span>
-
-                                <span class="hfs-note-title">{noteTitle()}</span>
-                              </div>
-
-                              <div class="hfs-right">
-                                <div class="hfs-meta">
-                                  <Show when={row.note.pinned}>
-                                    <span class="hfs-note-pin" title="Angepinnt">
-                                      <IconPin size={11} filled />
-                                    </span>
-                                  </Show>
-                                  <Show when={row.isInfinite}>
-                                    <span class="hfs-note-badge is-infinite">Unendlich</span>
-                                  </Show>
-                                  <Show when={!row.isInfinite && row.note.pages.length > 1}>
-                                    <span
-                                      class="hfs-note-badge"
-                                      title={`${row.note.pages.length} Seiten`}
+                                    <button
+                                      type="button"
+                                      class="hfs-crumb"
+                                      onClick={() => props.store.selectFolder(crumb.id)}
                                     >
-                                      {row.note.pages.length} S.
-                                    </span>
+                                      <span
+                                        class="hfs-crumb-dot"
+                                        style={{ background: crumb.color }}
+                                      />
+                                      <span>{crumb.name}</span>
+                                    </button>
                                   </Show>
-                                  <span class="hfs-note-date">
-                                    {formatDate(row.note.updatedAt)}
+                                </>
+                              );
+                            }}
+                          </For>
+                        </nav>
+                      </Show>
+
+                      <Show when={collapsibleTreeFolderIds().length > 0}>
+                        <button
+                          type="button"
+                          class="link-btn hfs-collapse-btn"
+                          onClick={toggleAllTreeFoldersCollapse}
+                        >
+                          {allTreeFoldersCollapsed()
+                            ? 'Alle aufklappen'
+                            : 'Alle einklappen'}
+                        </button>
+                      </Show>
+                    </div>
+                  </Show>
+
+                  <Show
+                    when={listTreeRows().length > 0}
+                    fallback={
+                      <div class="hfs-empty-subfolders">
+                        <span>Keine Notizen oder Ordner gefunden.</span>
+                        <div class="hfs-empty-actions">
+                          <button
+                            type="button"
+                            class="link-btn"
+                            onClick={() =>
+                              props.store.createNote(
+                                homeFilter() === 'folder' ? homeFolderId() : undefined
+                              )
+                            }
+                          >
+                            + Neue Notiz
+                          </button>
+                          <Show
+                            when={props.store.searchQuery() || homeFilter() !== 'all'}
+                          >
+                            <button
+                              type="button"
+                              class="link-btn"
+                              onClick={() => {
+                                props.store.setSearchQuery('');
+                                props.store.selectFilterMode('all');
+                              }}
+                            >
+                              Filter zurücksetzen
+                            </button>
+                          </Show>
+                        </div>
+                      </div>
+                    }
+                  >
+                    <div
+                      class="hfs-tree"
+                      role="tree"
+                      aria-label="Ordnerstruktur mit Unterordnern und Notizen"
+                    >
+                      <For each={listTreeRows()}>
+                        {(row) => {
+                          if (row.kind === 'divider') {
+                            return (
+                              <div class="hfs-divider" role="separator">
+                                <span>{row.label}</span>
+                              </div>
+                            );
+                          }
+
+                          if (row.kind === 'note') {
+                            const noteTitle = () =>
+                              row.note.title.trim() || 'Unbenannte Notiz';
+                            return (
+                              <div
+                                class="hfs-row is-note is-clickable"
+                                role="treeitem"
+                                aria-level={row.depth + 1}
+                                onClick={() => props.store.openNote(row.note.id)}
+                                title={noteTitle()}
+                              >
+                                <div class="hfs-left">
+                                  <Show when={row.depth > 0}>
+                                    <div class="hfs-guides" aria-hidden="true">
+                                      <For each={row.guideColumns}>
+                                        {(hasLine) => (
+                                          <span
+                                            class="hfs-guide-col"
+                                            classList={{ 'has-line': hasLine }}
+                                          />
+                                        )}
+                                      </For>
+                                      <span
+                                        class="hfs-guide-col is-branch"
+                                        classList={{ 'is-last': row.isLastSibling }}
+                                      />
+                                    </div>
+                                    <span class="hfs-toggle-spacer" aria-hidden="true" />
+                                  </Show>
+
+                                  <span
+                                    class="hfs-note-icon"
+                                    classList={{ 'is-infinite': row.isInfinite }}
+                                    aria-hidden="true"
+                                  >
+                                    <Show
+                                      when={row.isInfinite}
+                                      fallback={
+                                        <Show
+                                          when={row.hasCanvas}
+                                          fallback={<IconFileText size={14} />}
+                                        >
+                                          <IconPen size={13} />
+                                        </Show>
+                                      }
+                                    >
+                                      <IconInfinity size={14} />
+                                    </Show>
                                   </span>
+
+                                  <span class="hfs-note-title">{noteTitle()}</span>
+                                </div>
+
+                                <div class="hfs-right">
+                                  <div class="hfs-meta">
+                                    <Show when={row.folderBadge}>
+                                      {(f) => (
+                                        <span class="note-folder-pill">
+                                          <span
+                                            class="nfp-dot"
+                                            style={{ background: f().color }}
+                                          />
+                                          <span>{f().name}</span>
+                                        </span>
+                                      )}
+                                    </Show>
+                                    <Show when={row.note.pinned}>
+                                      <span class="hfs-note-pin" title="Angepinnt">
+                                        <IconPin size={11} filled />
+                                      </span>
+                                    </Show>
+                                    <Show when={row.isInfinite}>
+                                      <span class="hfs-note-badge is-infinite">
+                                        Unendlich
+                                      </span>
+                                    </Show>
+                                    <Show
+                                      when={!row.isInfinite && row.note.pages.length > 1}
+                                    >
+                                      <span
+                                        class="hfs-note-badge"
+                                        title={`${row.note.pages.length} Seiten`}
+                                      >
+                                        {row.note.pages.length} S.
+                                      </span>
+                                    </Show>
+                                    <span class="hfs-note-date">
+                                      {formatDate(row.note.updatedAt)}
+                                    </span>
+                                  </div>
                                 </div>
                               </div>
-                            </div>
-                          );
-                        }
-
-                        const isInlineCreatingHere = () =>
-                          inlineSubfolderParentId() === row.folder.id;
-                        const noteSummary = () => {
-                          if (row.subfolderCount > 0 && row.directNotes !== row.totalNotes) {
-                            return `${row.directNotes} direkt · ${row.totalNotes} gesamt`;
+                            );
                           }
-                          return `${row.totalNotes} ${row.totalNotes === 1 ? 'Notiz' : 'Notizen'}`;
-                        };
 
-                        return (
-                          <>
+                          const noteSummary = () => {
+                            if (
+                              row.subfolderCount > 0 &&
+                              row.directNotes !== row.totalNotes
+                            ) {
+                              return `${row.directNotes} direkt · ${row.totalNotes} gesamt`;
+                            }
+                            return `${row.totalNotes} ${row.totalNotes === 1 ? 'Notiz' : 'Notizen'}`;
+                          };
+
+                          return (
                             <div
                               class="hfs-row"
                               classList={{
@@ -1647,15 +1913,6 @@ export function HomePage(props: HomePageProps) {
                                   <button
                                     type="button"
                                     class="hfs-action-btn"
-                                    onClick={() => startInlineSubfolder(row.folder)}
-                                    title={`Unterordner in „${row.folder.name}“ erstellen`}
-                                    aria-label={`Unterordner in ${row.folder.name} erstellen`}
-                                  >
-                                    <IconFolderPlus size={13} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    class="hfs-action-btn"
                                     onClick={() => props.store.createNote(row.folder.id)}
                                     title={`Neue Notiz in „${row.folder.name}“ erstellen`}
                                     aria-label={`Neue Notiz in ${row.folder.name} erstellen`}
@@ -1665,245 +1922,87 @@ export function HomePage(props: HomePageProps) {
                                 </div>
                               </div>
                             </div>
-
-                            <Show when={isInlineCreatingHere()}>
-                              <div
-                                class="hfs-inline-create"
-                                style={{ '--inline-depth': `${row.depth + 1}` }}
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <span
-                                  class="hfs-icon"
-                                  style={{ '--folder-color': inlineSubfolderColor() }}
-                                >
-                                  <IconFolderPlus size={14} />
-                                </span>
-                                <input
-                                  ref={(el) => requestAnimationFrame(() => el.focus())}
-                                  type="text"
-                                  class="hfs-inline-input"
-                                  value={inlineSubfolderName()}
-                                  onInput={(e) => setInlineSubfolderName(e.currentTarget.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      submitInlineSubfolder();
-                                    } else if (e.key === 'Escape') {
-                                      setInlineSubfolderParentId(null);
-                                    }
-                                  }}
-                                  placeholder={`Unterordner in „${row.folder.name}“…`}
-                                  aria-label={`Neuer Unterordner in ${row.folder.name}`}
-                                />
-                                <div class="folder-create-colors">
-                                  <For each={FOLDER_COLORS}>
-                                    {(c) => (
-                                      <button
-                                        type="button"
-                                        class="folder-color-dot"
-                                        classList={{ 'is-active': inlineSubfolderColor() === c }}
-                                        style={{ background: c }}
-                                        onClick={() => setInlineSubfolderColor(c)}
-                                        aria-label={`Farbe ${c}`}
-                                      />
-                                    )}
-                                  </For>
-                                </div>
-                                <button
-                                  type="button"
-                                  class="btn-primary folder-create-submit"
-                                  disabled={!inlineSubfolderName().trim()}
-                                  onClick={submitInlineSubfolder}
-                                >
-                                  Erstellen
-                                </button>
-                                <button
-                                  type="button"
-                                  class="icon-btn-xs"
-                                  onClick={() => setInlineSubfolderParentId(null)}
-                                  title="Abbrechen"
-                                  aria-label="Abbrechen"
-                                >
-                                  <IconX size={13} />
-                                </button>
-                              </div>
-                            </Show>
-                          </>
-                        );
-                      }}
-                    </For>
-                  </div>
-
-                  <Show
-                    when={
-                      selectedFolderTreeRows().length <= 1 &&
-                      inlineSubfolderParentId() !== activeFolder().id
-                    }
-                  >
-                    <div class="hfs-empty-subfolders">
-                      <span>
-                        {props.store.searchQuery().trim()
-                          ? `Keine passenden Unterordner oder Notizen in „${activeFolder().name}“.`
-                          : `„${activeFolder().name}“ enthält noch keine Unterordner oder Notizen.`}
-                      </span>
-                      <div class="hfs-empty-actions">
-                        <button
-                          type="button"
-                          class="link-btn"
-                          onClick={() => startInlineSubfolder(activeFolder())}
-                        >
-                          + Unterordner
-                        </button>
-                        <button
-                          type="button"
-                          class="link-btn"
-                          onClick={() => props.store.createNote(activeFolder().id)}
-                        >
-                          + Neue Notiz
-                        </button>
-                      </div>
+                          );
+                        }}
+                      </For>
                     </div>
-                  </Show>
-                </div>
-              </section>
-            )}
-          </Show>
 
-          {/* Pinned Notes Highlight Row (only when showing unfiltered overview) */}
-          <Show
-            when={
-              pinnedNotes().length > 0 &&
-              homeFilter() === 'all' &&
-              !props.store.searchQuery().trim()
-            }
-          >
-            <section class="home-section">
-              <div class="home-section-head">
-                <h2>
-                  <IconPin size={15} filled />
-                  <span>Angepinnt</span>
-                </h2>
-              </div>
-              <div class="home-notes-grid">
-                <For each={pinnedNotes()}>{(note) => renderNoteCard(note)}</For>
-              </div>
-            </section>
-          </Show>
-
-          {/* All / Filtered Notes Grid */}
-          <section class="home-section">
-            <div class="home-section-head is-wrap">
-              <div class="home-filter-bar">
-                <button
-                  type="button"
-                  class="home-filter-chip"
-                  classList={{ 'is-active': homeFilter() === 'all' }}
-                  onClick={() => props.store.selectFilterMode('all')}
-                >
-                  Alle Notizen ({props.store.notes().length})
-                </button>
-                <button
-                  type="button"
-                  class="home-filter-chip"
-                  classList={{ 'is-active': homeFilter() === 'pinned' }}
-                  onClick={() => props.store.selectFilterMode('pinned')}
-                >
-                  Angepinnt ({pinnedNotes().length})
-                </button>
-                <Show when={props.store.folders().length > 0}>
-                  <button
-                    type="button"
-                    class="home-filter-chip"
-                    classList={{ 'is-active': homeFilter() === 'unfiled' }}
-                    onClick={() => props.store.selectFilterMode('unfiled')}
-                  >
-                    Ohne Ordner (
-                    {props.store.notes().filter((n) => n.folderId === null).length})
-                  </button>
-                </Show>
-                <Show when={homeFilter() === 'folder' && homeFolderId()}>
-                  {(fid) => (
-                    <span class="home-filter-chip is-active">
-                      Ordner: {folderMap().get(fid())?.name}
-                    </span>
-                  )}
-                </Show>
-                <Show when={homeFilter() === 'folder' && selectedSubfolderCount() > 0}>
-                  <button
-                    type="button"
-                    class="home-filter-chip is-scope-toggle"
-                    classList={{ 'is-active-soft': includeSubfolderNotes() }}
-                    onClick={() => setIncludeSubfolderNotes((v) => !v)}
-                    title={
-                      includeSubfolderNotes()
-                        ? 'Zeigt Notizen aus diesem Ordner und allen Unterordnern — klicken für nur direkte Notizen'
-                        : 'Zeigt nur direkte Notizen dieses Ordners — klicken um Unterordner einzuschließen'
-                    }
-                  >
-                    {includeSubfolderNotes() ? 'Inkl. Unterordner' : 'Nur dieser Ordner'}
-                  </button>
-                </Show>
-              </div>
-
-              <label class="home-sort-select">
-                <span>Sortieren:</span>
-                <select
-                  value={sortMode()}
-                  onChange={(e) => setSortMode(e.currentTarget.value as SortMode)}
-                >
-                  <option value="updated">Zuletzt bearbeitet</option>
-                  <option value="custom">Nutzersortierung</option>
-                  <option value="created">Erstellungsdatum</option>
-                  <option value="title">Titel (A–Z)</option>
-                </select>
-              </label>
-            </div>
-
-            <Show
-              when={visibleNotes().length > 0}
-              fallback={
-                <div class="home-empty">
-                  <div class="empty-icon">
-                    <IconPen size={26} />
-                  </div>
-                  <h3>Keine Notizen gefunden</h3>
-                  <p>
-                    Erstelle eine neue Notiz oder passe deine Suche bzw. Ordnerauswahl an.
-                  </p>
-                  <div class="home-empty-actions">
-                    <button
-                      type="button"
-                      class="btn-primary"
-                      onClick={() =>
-                        props.store.createNote(
-                          homeFilter() === 'folder' ? homeFolderId() : undefined
-                        )
+                    <Show
+                      when={
+                        homeFilter() === 'folder' &&
+                        selectedFolder() &&
+                        listTreeRows().length <= 1
                       }
                     >
-                      <IconPlus size={15} />
-                      <span>Neue Notiz erstellen</span>
-                    </button>
-                    <Show
-                      when={props.store.searchQuery() || homeFilter() !== 'all'}
-                    >
-                      <button
-                        type="button"
-                        class="tool-pill"
-                        onClick={() => {
-                          props.store.setSearchQuery('');
-                          props.store.selectFilterMode('all');
-                        }}
-                      >
-                        Filter zurücksetzen
-                      </button>
+                      <div class="hfs-empty-subfolders">
+                        <span>
+                          {props.store.searchQuery().trim()
+                            ? `Keine passenden Unterordner oder Notizen in „${selectedFolder()!.name}“.`
+                            : `„${selectedFolder()!.name}“ enthält noch keine Unterordner oder Notizen.`}
+                        </span>
+                        <div class="hfs-empty-actions">
+                          <button
+                            type="button"
+                            class="link-btn"
+                            onClick={() =>
+                              props.store.createNote(selectedFolder()!.id)
+                            }
+                          >
+                            + Neue Notiz
+                          </button>
+                        </div>
+                      </div>
                     </Show>
-                  </div>
+                  </Show>
                 </div>
               }
             >
-              <div class="home-notes-grid">
-                <For each={visibleNotes()}>{(note) => renderNoteCard(note)}</For>
-              </div>
+              <Show
+                when={visibleNotes().length > 0}
+                fallback={
+                  <div class="home-empty">
+                    <div class="empty-icon">
+                      <IconPen size={26} />
+                    </div>
+                    <h3>Keine Notizen gefunden</h3>
+                    <p>
+                      Erstelle eine neue Notiz oder passe deine Suche bzw. Ordnerauswahl an.
+                    </p>
+                    <div class="home-empty-actions">
+                      <button
+                        type="button"
+                        class="btn-primary"
+                        onClick={() =>
+                          props.store.createNote(
+                            homeFilter() === 'folder' ? homeFolderId() : undefined
+                          )
+                        }
+                      >
+                        <IconPlus size={15} />
+                        <span>Neue Notiz erstellen</span>
+                      </button>
+                      <Show
+                        when={props.store.searchQuery() || homeFilter() !== 'all'}
+                      >
+                        <button
+                          type="button"
+                          class="tool-pill"
+                          onClick={() => {
+                            props.store.setSearchQuery('');
+                            props.store.selectFilterMode('all');
+                          }}
+                        >
+                          Filter zurücksetzen
+                        </button>
+                      </Show>
+                    </div>
+                  </div>
+                }
+              >
+                <div class="home-notes-grid">
+                  <For each={visibleNotes()}>{(note) => renderNoteCard(note)}</For>
+                </div>
+              </Show>
             </Show>
           </section>
         </div>
