@@ -22,6 +22,7 @@ import {
   IconClipboardPaste,
   IconCopy,
   IconExitFullscreen,
+  IconFileText,
   IconFileUp,
   IconFolder,
   IconFolderPlus,
@@ -46,24 +47,60 @@ interface HomePageProps {
 
 type SortMode = 'updated' | 'created' | 'title';
 
-interface FolderTreeRow {
-  folder: Folder;
-  depth: number;
-  hasChildren: boolean;
-  isExpanded: boolean;
-  directNotes: number;
-  totalNotes: number;
-  subfolderCount: number;
-  isRoot: boolean;
-  guideColumns: boolean[];
-  isLastSibling: boolean;
-}
+type FolderStructureRow =
+  | {
+      kind: 'folder';
+      folder: Folder;
+      depth: number;
+      hasEntries: boolean;
+      isExpanded: boolean;
+      directNotes: number;
+      totalNotes: number;
+      subfolderCount: number;
+      isRoot: boolean;
+      guideColumns: boolean[];
+      isLastSibling: boolean;
+    }
+  | {
+      kind: 'note';
+      note: Note;
+      depth: number;
+      hasCanvas: boolean;
+      isInfinite: boolean;
+      guideColumns: boolean[];
+      isLastSibling: boolean;
+    };
 
 function compareFolders(a: Folder, b: Folder): number {
   const ao = a.sortOrder ?? Number.MAX_SAFE_INTEGER;
   const bo = b.sortOrder ?? Number.MAX_SAFE_INTEGER;
   if (ao !== bo) return ao - bo;
   return a.createdAt - b.createdAt;
+}
+
+function compareNotesInFolder(a: Note, b: Note): number {
+  const aHas = a.sortOrder !== undefined;
+  const bHas = b.sortOrder !== undefined;
+  if (aHas !== bHas) return aHas ? 1 : -1;
+  if (aHas && bHas && a.sortOrder !== b.sortOrder) {
+    return a.sortOrder! - b.sortOrder!;
+  }
+  if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+  return b.updatedAt - a.updatedAt;
+}
+
+function noteMatchesSearch(note: Note, q: string): boolean {
+  if (!q) return true;
+  return (
+    note.title.toLowerCase().includes(q) ||
+    note.content.toLowerCase().includes(q) ||
+    note.tags.some((t) => t.toLowerCase().includes(q)) ||
+    note.pages.some(
+      (p) =>
+        p.title.toLowerCase().includes(q) ||
+        p.texts.some((t) => t.text.toLowerCase().includes(q))
+    )
+  );
 }
 
 function getGreeting(): string {
@@ -285,12 +322,27 @@ export function HomePage(props: HomePageProps) {
     return result;
   });
 
+  const notesByFolder = createMemo(() => {
+    const groups = new Map<string, Note[]>();
+    for (const note of props.store.notes()) {
+      if (!note.folderId) continue;
+      const list = groups.get(note.folderId);
+      if (list) {
+        list.push(note);
+      } else {
+        groups.set(note.folderId, [note]);
+      }
+    }
+    for (const list of groups.values()) {
+      list.sort(compareNotesInFolder);
+    }
+    return groups;
+  });
+
   const directNoteCounts = createMemo(() => {
     const counts = new Map<string, number>();
-    for (const note of props.store.notes()) {
-      if (note.folderId) {
-        counts.set(note.folderId, (counts.get(note.folderId) ?? 0) + 1);
-      }
+    for (const [fid, list] of notesByFolder()) {
+      counts.set(fid, list.length);
     }
     return counts;
   });
@@ -360,6 +412,7 @@ export function HomePage(props: HomePageProps) {
     const sel = selectedFolder();
     if (!sel) return [] as string[];
     const childrenMap = childrenByParent();
+    const notesMap = notesByFolder();
     const ids: string[] = [];
     const visited = new Set<string>([sel.id]);
     const walk = (parentId: string, depth: number) => {
@@ -367,8 +420,9 @@ export function HomePage(props: HomePageProps) {
       for (const child of children) {
         if (visited.has(child.id)) continue;
         visited.add(child.id);
-        const grandChildren = childrenMap.get(child.id) ?? [];
-        if (depth >= 1 && grandChildren.length > 0) {
+        const hasChildFolders = (childrenMap.get(child.id) ?? []).length > 0;
+        const hasDirectNotes = (notesMap.get(child.id) ?? []).length > 0;
+        if (depth >= 1 && (hasChildFolders || hasDirectNotes)) {
           ids.push(child.id);
         }
         walk(child.id, depth + 1);
@@ -385,22 +439,51 @@ export function HomePage(props: HomePageProps) {
     return ids.every((id) => collapsed.has(id));
   });
 
-  const selectedFolderTreeRows = createMemo<FolderTreeRow[]>(() => {
+  const selectedFolderTreeRows = createMemo<FolderStructureRow[]>(() => {
     const sel = selectedFolder();
     if (!sel) return [];
     const childrenMap = childrenByParent();
+    const notesMap = notesByFolder();
     const direct = directNoteCounts();
     const metrics = folderMetrics();
     const collapsed = collapsedTreeIds();
-    const rows: FolderTreeRow[] = [];
+    const q = props.store.searchQuery().trim().toLowerCase();
+    const defaultCanvasMode = props.store.settings().canvasMode;
+    const rows: FolderStructureRow[] = [];
     const visited = new Set<string>([sel.id]);
 
-    const selChildren = childrenMap.get(sel.id) ?? [];
+    const getVisibleFolderNotes = (folderId: string): Note[] => {
+      const list = notesMap.get(folderId) ?? [];
+      if (!q) return list;
+      return list.filter((n) => noteMatchesSearch(n, q));
+    };
+
+    const folderHasSearchMatch = (folder: Folder, stack: Set<string>): boolean => {
+      if (!q) return true;
+      if (folder.name.toLowerCase().includes(q)) return true;
+      if (getVisibleFolderNotes(folder.id).length > 0) return true;
+      if (stack.has(folder.id)) return false;
+      stack.add(folder.id);
+      const children = childrenMap.get(folder.id) ?? [];
+      const matched = children.some((c) => folderHasSearchMatch(c, stack));
+      stack.delete(folder.id);
+      return matched;
+    };
+
+    const getVisibleChildFolders = (parentId: string): Folder[] => {
+      const children = childrenMap.get(parentId) ?? [];
+      if (!q) return children;
+      return children.filter((c) => folderHasSearchMatch(c, new Set([parentId])));
+    };
+
+    const selChildFolders = getVisibleChildFolders(sel.id);
+    const selDirectNotes = getVisibleFolderNotes(sel.id);
     const selMetric = metrics.get(sel.id) ?? { totalNotes: 0, subfolderCount: 0 };
     rows.push({
+      kind: 'folder',
       folder: sel,
       depth: 0,
-      hasChildren: selChildren.length > 0,
+      hasEntries: selChildFolders.length > 0 || selDirectNotes.length > 0,
       isExpanded: true,
       directNotes: direct.get(sel.id) ?? 0,
       totalNotes: selMetric.totalNotes,
@@ -411,19 +494,24 @@ export function HomePage(props: HomePageProps) {
     });
 
     const walk = (parentId: string, depth: number, ancestorGuides: boolean[]) => {
-      const children = childrenMap.get(parentId) ?? [];
-      children.forEach((child, index) => {
+      const childFolders = getVisibleChildFolders(parentId);
+      const childNotes = getVisibleFolderNotes(parentId);
+      const totalItems = childFolders.length + childNotes.length;
+
+      childFolders.forEach((child, index) => {
         if (visited.has(child.id)) return;
         visited.add(child.id);
-        const isLast = index === children.length - 1;
-        const grandChildren = childrenMap.get(child.id) ?? [];
-        const hasChildren = grandChildren.length > 0;
-        const isExpanded = !collapsed.has(child.id);
+        const isLast = index === totalItems - 1;
+        const grandChildFolders = getVisibleChildFolders(child.id);
+        const grandChildNotes = getVisibleFolderNotes(child.id);
+        const hasEntries = grandChildFolders.length > 0 || grandChildNotes.length > 0;
+        const isExpanded = Boolean(q) || !collapsed.has(child.id);
         const childMetric = metrics.get(child.id) ?? { totalNotes: 0, subfolderCount: 0 };
         rows.push({
+          kind: 'folder',
           folder: child,
           depth,
-          hasChildren,
+          hasEntries,
           isExpanded,
           directNotes: direct.get(child.id) ?? 0,
           totalNotes: childMetric.totalNotes,
@@ -432,9 +520,27 @@ export function HomePage(props: HomePageProps) {
           guideColumns: ancestorGuides,
           isLastSibling: isLast,
         });
-        if (hasChildren && isExpanded) {
+        if (hasEntries && isExpanded) {
           walk(child.id, depth + 1, [...ancestorGuides, !isLast]);
         }
+      });
+
+      childNotes.forEach((note, index) => {
+        const itemIndex = childFolders.length + index;
+        const isLast = itemIndex === totalItems - 1;
+        const hasCanvas = note.pages.some(
+          (p) => p.strokes.length > 0 || p.texts.length > 0 || p.images.length > 0
+        );
+        const isInfinite = (note.settings?.canvasMode ?? defaultCanvasMode) === 'infinite';
+        rows.push({
+          kind: 'note',
+          note,
+          depth,
+          hasCanvas,
+          isInfinite,
+          guideColumns: ancestorGuides,
+          isLastSibling: isLast,
+        });
       });
     };
 
@@ -1221,10 +1327,92 @@ export function HomePage(props: HomePageProps) {
                     </For>
                   </nav>
 
-                  {/* Hierarchical Tree List */}
-                  <div class="hfs-tree" role="tree" aria-label="Ordnerstruktur mit Unterordnern">
+                  {/* Hierarchical Tree List (Folders, Subfolders & Notes) */}
+                  <div
+                    class="hfs-tree"
+                    role="tree"
+                    aria-label="Ordnerstruktur mit Unterordnern und Notizen"
+                  >
                     <For each={selectedFolderTreeRows()}>
                       {(row) => {
+                        if (row.kind === 'note') {
+                          const noteTitle = () => row.note.title.trim() || 'Unbenannte Notiz';
+                          return (
+                            <div
+                              class="hfs-row is-note is-clickable"
+                              role="treeitem"
+                              aria-level={row.depth + 1}
+                              onClick={() => props.store.openNote(row.note.id)}
+                              title={noteTitle()}
+                            >
+                              <div class="hfs-left">
+                                <div class="hfs-guides" aria-hidden="true">
+                                  <For each={row.guideColumns}>
+                                    {(hasLine) => (
+                                      <span
+                                        class="hfs-guide-col"
+                                        classList={{ 'has-line': hasLine }}
+                                      />
+                                    )}
+                                  </For>
+                                  <span
+                                    class="hfs-guide-col is-branch"
+                                    classList={{ 'is-last': row.isLastSibling }}
+                                  />
+                                </div>
+
+                                <span class="hfs-toggle-spacer" aria-hidden="true" />
+
+                                <span
+                                  class="hfs-note-icon"
+                                  classList={{ 'is-infinite': row.isInfinite }}
+                                  aria-hidden="true"
+                                >
+                                  <Show
+                                    when={row.isInfinite}
+                                    fallback={
+                                      <Show
+                                        when={row.hasCanvas}
+                                        fallback={<IconFileText size={14} />}
+                                      >
+                                        <IconPen size={13} />
+                                      </Show>
+                                    }
+                                  >
+                                    <IconInfinity size={14} />
+                                  </Show>
+                                </span>
+
+                                <span class="hfs-note-title">{noteTitle()}</span>
+                              </div>
+
+                              <div class="hfs-right">
+                                <div class="hfs-meta">
+                                  <Show when={row.note.pinned}>
+                                    <span class="hfs-note-pin" title="Angepinnt">
+                                      <IconPin size={11} filled />
+                                    </span>
+                                  </Show>
+                                  <Show when={row.isInfinite}>
+                                    <span class="hfs-note-badge is-infinite">Unendlich</span>
+                                  </Show>
+                                  <Show when={!row.isInfinite && row.note.pages.length > 1}>
+                                    <span
+                                      class="hfs-note-badge"
+                                      title={`${row.note.pages.length} Seiten`}
+                                    >
+                                      {row.note.pages.length} S.
+                                    </span>
+                                  </Show>
+                                  <span class="hfs-note-date">
+                                    {formatDate(row.note.updatedAt)}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        }
+
                         const isInlineCreatingHere = () =>
                           inlineSubfolderParentId() === row.folder.id;
                         const noteSummary = () => {
@@ -1246,7 +1434,7 @@ export function HomePage(props: HomePageProps) {
                               role="treeitem"
                               aria-level={row.depth + 1}
                               aria-selected={row.isRoot}
-                              aria-expanded={row.hasChildren ? row.isExpanded : undefined}
+                              aria-expanded={row.hasEntries ? row.isExpanded : undefined}
                               onClick={() => {
                                 if (!row.isRoot) {
                                   props.store.selectFolder(row.folder.id);
@@ -1272,7 +1460,7 @@ export function HomePage(props: HomePageProps) {
                                 </Show>
 
                                 <Show
-                                  when={!row.isRoot && row.hasChildren}
+                                  when={!row.isRoot && row.hasEntries}
                                   fallback={
                                     <Show when={!row.isRoot}>
                                       <span class="hfs-toggle-spacer" aria-hidden="true" />
@@ -1288,8 +1476,8 @@ export function HomePage(props: HomePageProps) {
                                     }}
                                     title={
                                       row.isExpanded
-                                        ? 'Unterordner einklappen'
-                                        : 'Unterordner aufklappen'
+                                        ? 'Ordner einklappen'
+                                        : 'Ordner aufklappen'
                                     }
                                     aria-label={
                                       row.isExpanded
@@ -1430,19 +1618,32 @@ export function HomePage(props: HomePageProps) {
 
                   <Show
                     when={
-                      selectedSubfolderCount() === 0 &&
+                      selectedFolderTreeRows().length <= 1 &&
                       inlineSubfolderParentId() !== activeFolder().id
                     }
                   >
                     <div class="hfs-empty-subfolders">
-                      <span>Keine Unterordner in „{activeFolder().name}“.</span>
-                      <button
-                        type="button"
-                        class="link-btn"
-                        onClick={() => startInlineSubfolder(activeFolder())}
-                      >
-                        + Unterordner erstellen
-                      </button>
+                      <span>
+                        {props.store.searchQuery().trim()
+                          ? `Keine passenden Unterordner oder Notizen in „${activeFolder().name}“.`
+                          : `„${activeFolder().name}“ enthält noch keine Unterordner oder Notizen.`}
+                      </span>
+                      <div class="hfs-empty-actions">
+                        <button
+                          type="button"
+                          class="link-btn"
+                          onClick={() => startInlineSubfolder(activeFolder())}
+                        >
+                          + Unterordner
+                        </button>
+                        <button
+                          type="button"
+                          class="link-btn"
+                          onClick={() => props.store.createNote(activeFolder().id)}
+                        >
+                          + Neue Notiz
+                        </button>
+                      </div>
                     </div>
                   </Show>
                 </div>

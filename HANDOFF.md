@@ -7,13 +7,13 @@
 ---
 
 ## Zuletzt umgesetzt (abgeschlossen)
-1. **Hierarchische Ordnerstruktur (inkl. Unterordner) für den ausgewählten Ordner auf der Startseite (`src/components/HomePage.tsx`, `src/styles.css`):**
+1. **Hierarchische Ordnerstruktur inkl. Unterordnern und Notizen für den ausgewählten Ordner auf der Startseite (`src/components/HomePage.tsx`, `src/styles.css`):**
    - Neuer Bereich **„Ordnerstruktur“** direkt unter den Ordnerkarten, sobald ein Ordner ausgewählt ist:
-     - Klickbare **Breadcrumb-Leiste** (`Alle Ordner › Elternordner › Ausgewählter Ordner`) für schnelles Zurückspringen in der Hierarchie.
-     - **Übersichtliche Baumliste** mit dem ausgewählten Ordner und allen rekursiven Unterordnern inkl. dezenter Baum-Führungslinien, Ein-/Ausklappen je Unterordner sowie `Alle einklappen`/`Alle aufklappen`.
-     - Anzeige von Unterordner- und Notiz-Zählern (direkte Notizen vs. gesamt) sowie direkten Touch-/Apple-Pencil-sicheren Schnellaktionen (`+ Unterordner` mit Inline-Erstellung direkt unter der jeweiligen Zeile, `+ Notiz`).
+     - Klickbare **Breadcrumb-Leiste** (`Alle Ordner › Elternordner › Ausgewählter Ordner`) zum schnellen Zurückspringen in der Hierarchie.
+     - **Übersichtliche Baumliste wie in der Seitenleiste:** zeigt den ausgewählten Ordner, alle rekursiven Unterordner und alle darin enthaltenen **Notizen** (sortiert nach `sortOrder`/Angepinnt/Änderungsdatum, mit Stift-/Text-/Unendlich-Icon, Pin-/Seiten-Badge und Datum — Klick öffnet die Notiz direkt).
+     - Dezente Baum-Führungslinien, Ein-/Ausklappen je Unterordner (mit Unterordnern oder Notizen), `Alle einklappen`/`Alle aufklappen`, Suchfilter-Integration sowie Touch-/Apple-Pencil-sichere Schnellaktionen (`+ Unterordner` inline direkt unter der Zeile, `+ Notiz`).
    - Im Notiz-Filterbereich darunter optionaler Umschalter **`Inkl. Unterordner` / `Nur dieser Ordner`**, wenn der ausgewählte Ordner Unterordner enthält.
-   - Die Ordnerkarten in `.home-folders-grid` werden nun konsistent in hierarchischer `sortOrder`-Reihenfolge dargestellt.
+   - Die Ordnerkarten in `.home-folders-grid` folgen konsistent der hierarchischen `sortOrder`-Sortierung.
 
 ## Offene Punkte
 - Keine offenen Punkte.
