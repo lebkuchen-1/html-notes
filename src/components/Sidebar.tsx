@@ -2,7 +2,13 @@ import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show }
 import { Portal } from 'solid-js/web';
 import type { NotesStore } from '../store/notesStore';
 import { FOLDER_COLORS, type Folder, type Note } from '../types';
-import { exportNotesAsJson } from '../utils/storage';
+import {
+  exportNotesAsJson,
+  loadCollapsedFolderIds,
+  loadFavoritesCollapsed,
+  saveCollapsedFolderIds,
+  saveFavoritesCollapsed,
+} from '../utils/storage';
 import {
   IconChevronDown,
   IconChevronRight,
@@ -103,10 +109,44 @@ export function Sidebar(props: SidebarProps) {
 
   const [renamingFolderId, setRenamingFolderId] = createSignal<string | null>(null);
   const [renameDraft, setRenameDraft] = createSignal('');
-  const [collapsedIds, setCollapsedIds] = createSignal<Set<string>>(new Set());
-  const [favoritesCollapsed, setFavoritesCollapsed] = createSignal<boolean>(true);
+  const [collapsedIds, setCollapsedIds] = createSignal<Set<string>>(
+    new Set(loadCollapsedFolderIds())
+  );
+  const [favoritesCollapsed, setFavoritesCollapsed] = createSignal<boolean>(
+    loadFavoritesCollapsed()
+  );
   const [treeFilter, setTreeFilter] = createSignal('');
   const [quickMenuOpen, setQuickMenuOpen] = createSignal(false);
+
+  // Persist collapsed folder & favorites state across reloads
+  createEffect(() => {
+    saveCollapsedFolderIds(collapsedIds());
+  });
+
+  createEffect(() => {
+    saveFavoritesCollapsed(favoritesCollapsed());
+  });
+
+  // Remove stale IDs once folders are deleted
+  createEffect(() => {
+    if (!props.store.isHydrated()) return;
+    const validIds = new Set(props.store.folders().map((f) => f.id));
+    setCollapsedIds((prev) => {
+      let hasStale = false;
+      for (const id of prev) {
+        if (!validIds.has(id)) {
+          hasStale = true;
+          break;
+        }
+      }
+      if (!hasStale) return prev;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+      }
+      return next;
+    });
+  });
 
   // Unified Pointer Drag & Drop state (Desktop Mouse + iPadOS Touch & Apple Pencil)
   const [activeDrag, setActiveDrag] = createSignal<SidebarDragItem | null>(null);

@@ -52,6 +52,8 @@ const STORAGE_KEYS = {
   OPEN_TABS: 'solid-notes:v1:openTabs',
   SCREEN: 'solid-notes:v1:screen',
   SETTINGS: 'solid-notes:v1:settings',
+  COLLAPSED_FOLDERS: 'solid-notes:v1:collapsedFolders',
+  FAVORITES_COLLAPSED: 'solid-notes:v1:favoritesCollapsed',
   CANVAS_DEFAULT_MIGRATED: 'solid-notes:v2:canvasDefaultMigrated',
 } as const;
 
@@ -1335,6 +1337,45 @@ export function loadActiveScreen(): 'home' | 'note' {
 export function saveActiveScreen(screen: 'home' | 'note'): void {
   try {
     localStorage.setItem(STORAGE_KEYS.SCREEN, screen);
+  } catch {
+    // ignore
+  }
+}
+
+export function loadCollapsedFolderIds(): string[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.COLLAPSED_FOLDERS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((id): id is string => typeof id === 'string');
+  } catch {
+    return [];
+  }
+}
+
+export function saveCollapsedFolderIds(ids: Iterable<string>): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.COLLAPSED_FOLDERS, JSON.stringify(Array.from(ids)));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadFavoritesCollapsed(): boolean {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.FAVORITES_COLLAPSED);
+    if (raw === '0' || raw === 'false') return false;
+    if (raw === '1' || raw === 'true') return true;
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
+export function saveFavoritesCollapsed(collapsed: boolean): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.FAVORITES_COLLAPSED, collapsed ? '1' : '0');
   } catch {
     // ignore
   }
