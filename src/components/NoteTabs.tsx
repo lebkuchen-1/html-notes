@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import type { NotesStore } from '../store/notesStore';
-import { IconFlashcards, IconHome, IconPen, IconPin, IconPlus, IconX } from './Icons';
+import { IconPen, IconPin, IconPlus, IconX } from './Icons';
 
 interface NoteTabsProps {
   store: NotesStore;
@@ -13,8 +13,6 @@ export function NoteTabs(props: NoteTabsProps) {
   const [editingTabId, setEditingTabId] = createSignal<string | null>(null);
   let stripRef: HTMLDivElement | undefined;
   let titleInputRef: HTMLInputElement | undefined;
-  let homeTabRef: HTMLButtonElement | undefined;
-  let flashcardsTabRef: HTMLButtonElement | undefined;
   const tabRefs = new Map<string, HTMLElement>();
   let hasScrolledOnce = false;
 
@@ -106,8 +104,6 @@ export function NoteTabs(props: NoteTabsProps) {
 
     const resolveTarget = (): HTMLElement | undefined => {
       if (targetId) return tabRefs.get(targetId);
-      if (screen === 'home') return homeTabRef;
-      if (screen === 'flashcards') return flashcardsTabRef;
       return undefined;
     };
 
@@ -181,45 +177,6 @@ export function NoteTabs(props: NoteTabsProps) {
         aria-label="Geöffnete Notizen"
         onWheel={handleWheel}
       >
-        {/* Pinned Start / Overview Tab */}
-        <button
-          ref={homeTabRef}
-          type="button"
-          role="tab"
-          aria-selected={props.store.activeScreen() === 'home'}
-          class="note-tab is-home-tab"
-          classList={{ 'is-active': props.store.activeScreen() === 'home' }}
-          onClick={() => props.store.openHome()}
-          title="Startseite / Übersicht"
-        >
-          <span class="note-tab-icon" aria-hidden="true">
-            <IconHome size={13} />
-          </span>
-          <span class="note-tab-title">Übersicht</span>
-        </button>
-
-        {/* Pinned Flashcards Tab */}
-        <button
-          ref={flashcardsTabRef}
-          type="button"
-          role="tab"
-          aria-selected={props.store.activeScreen() === 'flashcards'}
-          class="note-tab is-home-tab is-flashcards-tab"
-          classList={{ 'is-active': props.store.activeScreen() === 'flashcards' }}
-          onClick={() => props.store.openFlashcards({ type: 'all' }, false)}
-          title="Karteikarten lernen & verwalten"
-        >
-          <span class="note-tab-icon" aria-hidden="true">
-            <IconFlashcards size={13} />
-          </span>
-          <span class="note-tab-title">Karten</span>
-          <Show when={props.store.flashcardDeckStats().due > 0}>
-            <span class="note-tab-due-badge">
-              {props.store.flashcardDeckStats().due}
-            </span>
-          </Show>
-        </button>
-
         <For each={props.store.openTabIds()}>
           {(tabId) => {
             const note = createMemo(() =>

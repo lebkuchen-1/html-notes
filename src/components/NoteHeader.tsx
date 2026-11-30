@@ -9,8 +9,6 @@ import {
   IconCrosshair,
   IconDownload,
   IconExitFullscreen,
-  IconEye,
-  IconEyeOff,
   IconFileUp,
   IconFlashcards,
   IconFolder,
@@ -20,7 +18,6 @@ import {
   IconMonitor,
   IconMoon,
   IconMoreHorizontal,
-  IconOcclusion,
   IconPages,
   IconPalette,
   IconPin,
@@ -56,12 +53,10 @@ export function NoteHeader(props: NoteHeaderProps) {
   const [addingTag, setAddingTag] = createSignal(false);
   const [editingMenuTitle, setEditingMenuTitle] = createSignal(false);
   const [quickMenuOpen, setQuickMenuOpen] = createSignal(false);
-  const [fcMenuOpen, setFcMenuOpen] = createSignal(false);
 
   let menuTitleInputRef: HTMLInputElement | undefined;
   let tagInputRef: HTMLInputElement | undefined;
   let quickMenuRef: HTMLDivElement | undefined;
-  let fcMenuRef: HTMLDivElement | undefined;
 
   const note = () => props.store.activeNote();
   const activePage = () => props.store.activePage();
@@ -75,7 +70,6 @@ export function NoteHeader(props: NoteHeaderProps) {
   createEffect(() => {
     void props.store.activeNoteId();
     setQuickMenuOpen(false);
-    setFcMenuOpen(false);
     setAddingTag(false);
     setEditingMenuTitle(false);
   });
@@ -107,11 +101,6 @@ export function NoteHeader(props: NoteHeaderProps) {
           setQuickMenuOpen(false);
         }
       }
-      if (fcMenuOpen()) {
-        if (!target || !fcMenuRef?.contains(target)) {
-          setFcMenuOpen(false);
-        }
-      }
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -119,10 +108,6 @@ export function NoteHeader(props: NoteHeaderProps) {
         if (quickMenuOpen()) {
           e.preventDefault();
           setQuickMenuOpen(false);
-        }
-        if (fcMenuOpen()) {
-          e.preventDefault();
-          setFcMenuOpen(false);
         }
       }
     };
@@ -201,7 +186,7 @@ export function NoteHeader(props: NoteHeaderProps) {
         <NoteTabs store={props.store} embedded />
       </div>
 
-      {/* RIGHT: Compact Page Pill + Undo/Redo + Flashcards/Study + Fullscreen + Quick Menu (⋯) */}
+      {/* RIGHT: Compact Page Pill + Undo/Redo + Fullscreen + Quick Menu (⋯) */}
       <div class="header-actions-zone">
         <Show when={isCanvasVisible() && note()}>
           <Show
@@ -342,176 +327,6 @@ export function NoteHeader(props: NoteHeaderProps) {
           <span class="header-vsep" aria-hidden="true" />
         </Show>
 
-        <Show when={note()}>
-          {(current) => {
-            const noteCardCount = () => props.store.getNoteStudyCardCount(current().id);
-            const hasOcclusions = () =>
-              isCanvasVisible() && props.canvasBridge.totalNoteOcclusions() > 0;
-            const isStudyActive = () =>
-              props.canvasBridge.occlusionDisplayMode() === 'study';
-
-            return (
-              <div class="header-popover-anchor" ref={fcMenuRef}>
-                <button
-                  type="button"
-                  class="icon-btn note-fc-header-btn"
-                  classList={{
-                    'has-cards': noteCardCount() > 0,
-                    'is-study-active': isStudyActive(),
-                    'is-open': fcMenuOpen(),
-                  }}
-                  onClick={() => {
-                    setQuickMenuOpen(false);
-                    if (hasOcclusions()) {
-                      setFcMenuOpen((v) => !v);
-                    } else {
-                      props.store.openFlashcards(
-                        { type: 'note', noteId: current().id },
-                        noteCardCount() > 0
-                      );
-                    }
-                  }}
-                  title={
-                    hasOcclusions()
-                      ? 'Lernen & Stellen verbergen (Im Canvas üben oder Stapel)'
-                      : noteCardCount() > 0
-                        ? `${noteCardCount()} Karteikarte(n) dieser Notiz lernen`
-                        : 'Karteikarten für diese Notiz öffnen / erstellen'
-                  }
-                  aria-label="Karteikarten & Üben"
-                  aria-expanded={hasOcclusions() ? fcMenuOpen() : undefined}
-                >
-                  <IconFlashcards size={16} />
-                  <Show when={noteCardCount() > 0}>
-                    <span class="note-fc-count-dot">{noteCardCount()}</span>
-                  </Show>
-                </button>
-
-                <Show when={fcMenuOpen() && hasOcclusions()}>
-                  <div
-                    class="quick-menu-popover fc-quick-popover"
-                    role="dialog"
-                    aria-label="Lernen & Verdeckungen"
-                  >
-                    <div class="qm-head">
-                      <span>Lernen &amp; Verdeckungen</span>
-                      <span class="qm-count-pill">
-                        {props.canvasBridge.totalNoteOcclusions()} Stellen
-                      </span>
-                    </div>
-
-                    <Show
-                      when={isStudyActive()}
-                      fallback={
-                        <button
-                          type="button"
-                          class="qm-primary-btn"
-                          onClick={() => {
-                            setFcMenuOpen(false);
-                            props.canvasBridge.getHandlers()?.startCanvasStudy();
-                          }}
-                        >
-                          <IconPlay size={14} />
-                          <span>Im Canvas üben</span>
-                        </button>
-                      }
-                    >
-                      <button
-                        type="button"
-                        class="qm-primary-btn is-stop"
-                        onClick={() => {
-                          setFcMenuOpen(false);
-                          props.canvasBridge.getHandlers()?.setOcclusionDisplayMode('edit');
-                        }}
-                      >
-                        <IconX size={14} />
-                        <span>Üben beenden</span>
-                      </button>
-                    </Show>
-
-                    <button
-                      type="button"
-                      class="qm-item"
-                      onClick={() => {
-                        setFcMenuOpen(false);
-                        props.store.openFlashcards(
-                          { type: 'note', noteId: current().id },
-                          noteCardCount() > 0
-                        );
-                      }}
-                    >
-                      <IconFlashcards size={15} />
-                      <span class="qm-item-label">Karteikarten-Stapel (SM-2)</span>
-                      <span class="qm-item-meta">{noteCardCount()}</span>
-                    </button>
-
-                    <div class="qm-divider" />
-
-                    <div class="qm-section-label">Verdeckungs-Boxen</div>
-                    <div class="qm-segmented">
-                      <button
-                        type="button"
-                        class="qm-seg-btn"
-                        classList={{
-                          'is-active': props.canvasBridge.occlusionDisplayMode() === 'edit',
-                        }}
-                        onClick={() => {
-                          props.canvasBridge.getHandlers()?.setOcclusionDisplayMode('edit');
-                        }}
-                      >
-                        <IconEye size={13} />
-                        <span>Bearbeiten</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="qm-seg-btn"
-                        classList={{
-                          'is-active': props.canvasBridge.occlusionDisplayMode() === 'hidden',
-                        }}
-                        onClick={() => {
-                          props.canvasBridge.getHandlers()?.setOcclusionDisplayMode('hidden');
-                        }}
-                      >
-                        <IconEyeOff size={13} />
-                        <span>Ausblenden</span>
-                      </button>
-                    </div>
-
-                    <button
-                      type="button"
-                      class="qm-item"
-                      onClick={() => {
-                        setFcMenuOpen(false);
-                        props.canvasBridge.getHandlers()?.selectOcclusionTool();
-                      }}
-                    >
-                      <IconOcclusion size={15} />
-                      <span class="qm-item-label">Neue Stelle verbergen</span>
-                    </button>
-                  </div>
-                </Show>
-              </div>
-            );
-          }}
-        </Show>
-
-        <Show when={isCanvasVisible() && note()}>
-          <button
-            type="button"
-            class="icon-btn"
-            classList={{ 'is-fullscreen-active': props.store.isPresenting() }}
-            onClick={() => {
-              setQuickMenuOpen(false);
-              setFcMenuOpen(false);
-              props.store.togglePresentation();
-            }}
-            title="Präsentationsmodus — Nur Seite anzeigen (ideal für Apple TV / AirPlay)"
-            aria-label="Präsentationsmodus starten"
-          >
-            <IconMonitor size={16} />
-          </button>
-        </Show>
-
         <button
           type="button"
           class="icon-btn"
@@ -543,7 +358,6 @@ export function NoteHeader(props: NoteHeaderProps) {
                   'has-overrides': props.store.activeNoteLocalOverrideCount() > 0,
                 }}
                 onClick={() => {
-                  setFcMenuOpen(false);
                   setQuickMenuOpen((v) => !v);
                 }}
                 title="Schnellmenü: Ansicht, Nur Stift, Hintergrund, Ordner, Seite, Export & Einstellungen"
@@ -758,6 +572,52 @@ export function NoteHeader(props: NoteHeaderProps) {
 
                   {/* Section 4: Input, Paper, Page, Import & Export Actions */}
                   <div class="qm-list">
+                    <Show when={isCanvasVisible() && props.canvasBridge.totalNoteOcclusions() > 0}>
+                      <button
+                        type="button"
+                        class="qm-item"
+                        onClick={() => {
+                          setQuickMenuOpen(false);
+                          if (props.canvasBridge.occlusionDisplayMode() === 'study') {
+                            props.canvasBridge.getHandlers()?.setOcclusionDisplayMode('edit');
+                          } else {
+                            props.canvasBridge.getHandlers()?.startCanvasStudy();
+                          }
+                        }}
+                      >
+                        <IconPlay size={15} />
+                        <span class="qm-item-label">
+                          {props.canvasBridge.occlusionDisplayMode() === 'study'
+                            ? 'Im Canvas üben beenden'
+                            : 'Im Canvas üben'}
+                        </span>
+                        <span class="qm-item-meta">
+                          {props.canvasBridge.totalNoteOcclusions()}
+                        </span>
+                      </button>
+                    </Show>
+
+                    <button
+                      type="button"
+                      class="qm-item"
+                      onClick={() => {
+                        const count = props.store.getNoteStudyCardCount(current().id);
+                        setQuickMenuOpen(false);
+                        props.store.openFlashcards(
+                          { type: 'note', noteId: current().id },
+                          count > 0
+                        );
+                      }}
+                    >
+                      <IconFlashcards size={15} />
+                      <span class="qm-item-label">Karteikarten dieser Notiz</span>
+                      <Show when={props.store.getNoteStudyCardCount(current().id) > 0}>
+                        <span class="qm-item-meta">
+                          {props.store.getNoteStudyCardCount(current().id)}
+                        </span>
+                      </Show>
+                    </button>
+
                     <Show when={isCanvasVisible()}>
                       <button
                         type="button"
