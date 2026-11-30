@@ -45,7 +45,7 @@ interface HomePageProps {
   store: NotesStore;
 }
 
-type SortMode = 'updated' | 'created' | 'title';
+type SortMode = 'custom' | 'updated' | 'created' | 'title';
 
 type FolderStructureRow =
   | {
@@ -217,6 +217,7 @@ function NotePreviewCanvas(props: {
 
 export function HomePage(props: HomePageProps) {
   const [sortMode, setSortMode] = createSignal<SortMode>('updated');
+  const [treeSortMode, setTreeSortMode] = createSignal<SortMode>('custom');
   const [creatingFolder, setCreatingFolder] = createSignal(false);
   const [folderName, setFolderName] = createSignal('');
   const [folderColor, setFolderColor] = createSignal<string>(FOLDER_COLORS[0]);
@@ -348,27 +349,47 @@ export function HomePage(props: HomePageProps) {
   });
 
   const folderMetrics = createMemo(() => {
+    const map = folderMap();
     const childrenMap = childrenByParent();
-    const direct = directNoteCounts();
-    const metrics = new Map<string, { totalNotes: number; subfolderCount: number }>();
+    const notesMap = notesByFolder();
+    const metrics = new Map<
+      string,
+      { totalNotes: number; subfolderCount: number; latestUpdatedAt: number }
+    >();
 
-    const compute = (id: string, stack: Set<string>): { totalNotes: number; subfolderCount: number } => {
+    const compute = (
+      id: string,
+      stack: Set<string>
+    ): { totalNotes: number; subfolderCount: number; latestUpdatedAt: number } => {
       const cached = metrics.get(id);
       if (cached) return cached;
-      if (stack.has(id)) return { totalNotes: 0, subfolderCount: 0 };
+      const folder = map.get(id);
+      const fallbackTs = folder?.createdAt ?? 0;
+      if (stack.has(id)) {
+        return { totalNotes: 0, subfolderCount: 0, latestUpdatedAt: fallbackTs };
+      }
       stack.add(id);
 
-      let totalNotes = direct.get(id) ?? 0;
+      const directNotes = notesMap.get(id) ?? [];
+      let totalNotes = directNotes.length;
       let subfolderCount = 0;
+      let latestUpdatedAt = fallbackTs;
+      for (const note of directNotes) {
+        if (note.updatedAt > latestUpdatedAt) latestUpdatedAt = note.updatedAt;
+      }
+
       const children = childrenMap.get(id) ?? [];
       for (const child of children) {
         const childMetrics = compute(child.id, stack);
         totalNotes += childMetrics.totalNotes;
         subfolderCount += 1 + childMetrics.subfolderCount;
+        if (childMetrics.latestUpdatedAt > latestUpdatedAt) {
+          latestUpdatedAt = childMetrics.latestUpdatedAt;
+        }
       }
 
       stack.delete(id);
-      const entry = { totalNotes, subfolderCount };
+      const entry = { totalNotes, subfolderCount, latestUpdatedAt };
       metrics.set(id, entry);
       return entry;
     };
@@ -377,6 +398,43 @@ export function HomePage(props: HomePageProps) {
       compute(folder.id, new Set());
     }
     return metrics;
+  });
+
+  const noteUserOrderMap = createMemo(() => {
+    const childrenMap = childrenByParent();
+    const notesMap = notesByFolder();
+    const order = new Map<string, number>();
+    const visitedFolders = new Set<string>();
+    let idx = 0;
+
+    const visitFolder = (folderId: string) => {
+      if (visitedFolders.has(folderId)) return;
+      visitedFolders.add(folderId);
+      const childFolders = childrenMap.get(folderId) ?? [];
+      for (const child of childFolders) {
+        visitFolder(child.id);
+      }
+      const directNotes = notesMap.get(folderId) ?? [];
+      for (const note of directNotes) {
+        if (!order.has(note.id)) {
+          order.set(note.id, idx++);
+        }
+      }
+    };
+
+    for (const rootFolder of childrenMap.get(null) ?? []) {
+      visitFolder(rootFolder.id);
+    }
+
+    const unfiledAndRemaining = props.store
+      .notes()
+      .filter((n) => !order.has(n.id))
+      .sort(compareNotesInFolder);
+    for (const note of unfiledAndRemaining) {
+      order.set(note.id, idx++);
+    }
+
+    return order;
   });
 
   const selectedFolder = createMemo(() => {
@@ -470,15 +528,54 @@ export function HomePage(props: HomePageProps) {
       return matched;
     };
 
-    const getVisibleChildFolders = (parentId: string): Folder[] => {
-      const children = childrenMap.get(parentId) ?? [];
-      if (!q) return children;
-      return children.filter((c) => folderHasSearchMatch(c, new Set([parentId])));
+    const sort = treeSortMode();
+
+    const sortFolderList = (list: Folder[]): Folder[] => {
+      if (sort === 'custom' || list.length <= 1) return list;
+      return [...list].sort((a, b) => {
+        if (sort === 'title') {
+          return a.name.localeCompare(b.name, 'de');
+        }
+        if (sort === 'created') return b.createdAt - a.createdAt;
+        const aUpdated = metrics.get(a.id)?.latestUpdatedAt ?? a.createdAt;
+        const bUpdated = metrics.get(b.id)?.latestUpdatedAt ?? b.createdAt;
+        if (bUpdated !== aUpdated) return bUpdated - aUpdated;
+        return compareFolders(a, b);
+      });
     };
 
+    const sortNoteList = (list: Note[]): Note[] => {
+      if (sort === 'custom' || list.length <= 1) return list;
+      return [...list].sort((a, b) => {
+        if (sort === 'title') {
+          return (a.title.trim() || 'Unbenannte Notiz').localeCompare(
+            b.title.trim() || 'Unbenannte Notiz',
+            'de'
+          );
+        }
+        if (sort === 'created') return b.createdAt - a.createdAt;
+        return b.updatedAt - a.updatedAt;
+      });
+    };
+
+    const getVisibleChildFolders = (parentId: string): Folder[] => {
+      const children = childrenMap.get(parentId) ?? [];
+      const filtered = q
+        ? children.filter((c) => folderHasSearchMatch(c, new Set([parentId])))
+        : children;
+      return sortFolderList(filtered);
+    };
+
+    const getSortedVisibleNotes = (folderId: string): Note[] =>
+      sortNoteList(getVisibleFolderNotes(folderId));
+
     const selChildFolders = getVisibleChildFolders(sel.id);
-    const selDirectNotes = getVisibleFolderNotes(sel.id);
-    const selMetric = metrics.get(sel.id) ?? { totalNotes: 0, subfolderCount: 0 };
+    const selDirectNotes = getSortedVisibleNotes(sel.id);
+    const selMetric = metrics.get(sel.id) ?? {
+      totalNotes: 0,
+      subfolderCount: 0,
+      latestUpdatedAt: sel.createdAt,
+    };
     rows.push({
       kind: 'folder',
       folder: sel,
@@ -495,7 +592,7 @@ export function HomePage(props: HomePageProps) {
 
     const walk = (parentId: string, depth: number, ancestorGuides: boolean[]) => {
       const childFolders = getVisibleChildFolders(parentId);
-      const childNotes = getVisibleFolderNotes(parentId);
+      const childNotes = getSortedVisibleNotes(parentId);
       const totalItems = childFolders.length + childNotes.length;
 
       childFolders.forEach((child, index) => {
@@ -661,10 +758,19 @@ export function HomePage(props: HomePageProps) {
     });
 
     const sort = sortMode();
+    if (sort === 'custom') {
+      const userOrder = noteUserOrderMap();
+      return [...list].sort((a, b) => {
+        const oa = userOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+        const ob = userOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+        if (oa !== ob) return oa - ob;
+        return compareNotesInFolder(a, b);
+      });
+    }
     return [...list].sort((a, b) => {
       if (sort === 'title') {
-        return (a.title || 'Unbenannte Notiz').localeCompare(
-          b.title || 'Unbenannte Notiz',
+        return (a.title.trim() || 'Unbenannte Notiz').localeCompare(
+          b.title.trim() || 'Unbenannte Notiz',
           'de'
         );
       }
@@ -1255,6 +1361,18 @@ export function HomePage(props: HomePageProps) {
                     <span>Ordnerstruktur</span>
                   </h2>
                   <div class="hfs-head-actions">
+                    <label class="home-sort-select">
+                      <span>Sortieren:</span>
+                      <select
+                        value={treeSortMode()}
+                        onChange={(e) => setTreeSortMode(e.currentTarget.value as SortMode)}
+                      >
+                        <option value="custom">Nutzersortierung</option>
+                        <option value="updated">Zuletzt bearbeitet</option>
+                        <option value="created">Erstellungsdatum</option>
+                        <option value="title">Titel (A–Z)</option>
+                      </select>
+                    </label>
                     <Show when={collapsibleSubfolderIds().length > 0}>
                       <button
                         type="button"
@@ -1734,6 +1852,7 @@ export function HomePage(props: HomePageProps) {
                   onChange={(e) => setSortMode(e.currentTarget.value as SortMode)}
                 >
                   <option value="updated">Zuletzt bearbeitet</option>
+                  <option value="custom">Nutzersortierung</option>
                   <option value="created">Erstellungsdatum</option>
                   <option value="title">Titel (A–Z)</option>
                 </select>
