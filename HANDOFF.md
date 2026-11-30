@@ -7,9 +7,13 @@
 ---
 
 ## Zuletzt umgesetzt (abgeschlossen)
-1. **Zugeklappte Ordner in der Seitenleiste persistent gespeichert (`src/utils/storage.ts`, `src/components/Sidebar.tsx`):**
-   - `STORAGE_KEYS.COLLAPSED_FOLDERS` (`solid-notes:v1:collapsedFolders`) und `STORAGE_KEYS.FAVORITES_COLLAPSED` (`solid-notes:v1:favoritesCollapsed`) inkl. Lade-/Speicher-Helfern (`loadCollapsedFolderIds`, `saveCollapsedFolderIds`, `loadFavoritesCollapsed`, `saveFavoritesCollapsed`) ergänzt.
-   - `Sidebar.tsx` initialisiert `collapsedIds` und `favoritesCollapsed` beim Start aus `localStorage`, speichert Änderungen (einzelnes Ein-/Ausklappen, „Einklappen/Aufklappen“, Drag-&-Drop-Auto-Expand) reaktiv und bereinigt verwaiste IDs gelöschter Ordner automatisch.
+1. **Hierarchische Ordnerstruktur (inkl. Unterordner) für den ausgewählten Ordner auf der Startseite (`src/components/HomePage.tsx`, `src/styles.css`):**
+   - Neuer Bereich **„Ordnerstruktur“** direkt unter den Ordnerkarten, sobald ein Ordner ausgewählt ist:
+     - Klickbare **Breadcrumb-Leiste** (`Alle Ordner › Elternordner › Ausgewählter Ordner`) für schnelles Zurückspringen in der Hierarchie.
+     - **Übersichtliche Baumliste** mit dem ausgewählten Ordner und allen rekursiven Unterordnern inkl. dezenter Baum-Führungslinien, Ein-/Ausklappen je Unterordner sowie `Alle einklappen`/`Alle aufklappen`.
+     - Anzeige von Unterordner- und Notiz-Zählern (direkte Notizen vs. gesamt) sowie direkten Touch-/Apple-Pencil-sicheren Schnellaktionen (`+ Unterordner` mit Inline-Erstellung direkt unter der jeweiligen Zeile, `+ Notiz`).
+   - Im Notiz-Filterbereich darunter optionaler Umschalter **`Inkl. Unterordner` / `Nur dieser Ordner`**, wenn der ausgewählte Ordner Unterordner enthält.
+   - Die Ordnerkarten in `.home-folders-grid` werden nun konsistent in hierarchischer `sortOrder`-Reihenfolge dargestellt.
 
 ## Offene Punkte
 - Keine offenen Punkte.

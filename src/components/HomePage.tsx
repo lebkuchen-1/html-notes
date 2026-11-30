@@ -17,6 +17,8 @@ import {
   parseQuickImportFromDataTransfer,
 } from '../utils/clipboardImport';
 import {
+  IconChevronDown,
+  IconChevronRight,
   IconClipboardPaste,
   IconCopy,
   IconExitFullscreen,
@@ -24,6 +26,7 @@ import {
   IconFolder,
   IconFolderPlus,
   IconInfinity,
+  IconList,
   IconMaximize,
   IconMoon,
   IconPen,
@@ -42,6 +45,26 @@ interface HomePageProps {
 }
 
 type SortMode = 'updated' | 'created' | 'title';
+
+interface FolderTreeRow {
+  folder: Folder;
+  depth: number;
+  hasChildren: boolean;
+  isExpanded: boolean;
+  directNotes: number;
+  totalNotes: number;
+  subfolderCount: number;
+  isRoot: boolean;
+  guideColumns: boolean[];
+  isLastSibling: boolean;
+}
+
+function compareFolders(a: Folder, b: Folder): number {
+  const ao = a.sortOrder ?? Number.MAX_SAFE_INTEGER;
+  const bo = b.sortOrder ?? Number.MAX_SAFE_INTEGER;
+  if (ao !== bo) return ao - bo;
+  return a.createdAt - b.createdAt;
+}
 
 function getGreeting(): string {
   const hour = new Date().getHours();
@@ -161,10 +184,22 @@ export function HomePage(props: HomePageProps) {
   const [folderName, setFolderName] = createSignal('');
   const [folderColor, setFolderColor] = createSignal<string>(FOLDER_COLORS[0]);
   const [isHomeDragOver, setIsHomeDragOver] = createSignal(false);
+  const [collapsedTreeIds, setCollapsedTreeIds] = createSignal<Set<string>>(new Set());
+  const [includeSubfolderNotes, setIncludeSubfolderNotes] = createSignal(true);
+  const [inlineSubfolderParentId, setInlineSubfolderParentId] = createSignal<string | null>(null);
+  const [inlineSubfolderName, setInlineSubfolderName] = createSignal('');
+  const [inlineSubfolderColor, setInlineSubfolderColor] = createSignal<string>(FOLDER_COLORS[0]);
   let homeImportInputRef: HTMLInputElement | undefined;
 
   const homeFilter = () => props.store.filterMode();
   const homeFolderId = () => props.store.selectedFolderId();
+
+  createEffect(() => {
+    void homeFolderId();
+    void homeFilter();
+    setInlineSubfolderParentId(null);
+    setInlineSubfolderName('');
+  });
 
   const handleFilesForImportDialog = (files: File[]) => {
     const payload = createFilesQuickImportPayload(files);
@@ -206,6 +241,258 @@ export function HomePage(props: HomePageProps) {
     return map;
   });
 
+  const childrenByParent = createMemo(() => {
+    const map = folderMap();
+    const groups = new Map<string | null, Folder[]>();
+    for (const folder of props.store.folders()) {
+      const parentKey =
+        folder.parentId && folder.parentId !== folder.id && map.has(folder.parentId)
+          ? folder.parentId
+          : null;
+      const list = groups.get(parentKey);
+      if (list) {
+        list.push(folder);
+      } else {
+        groups.set(parentKey, [folder]);
+      }
+    }
+    for (const list of groups.values()) {
+      list.sort(compareFolders);
+    }
+    return groups;
+  });
+
+  const sortedFolders = createMemo(() => {
+    const childrenMap = childrenByParent();
+    const result: Folder[] = [];
+    const visited = new Set<string>();
+    const visit = (parentId: string | null) => {
+      const children = childrenMap.get(parentId) ?? [];
+      for (const child of children) {
+        if (visited.has(child.id)) continue;
+        visited.add(child.id);
+        result.push(child);
+        visit(child.id);
+      }
+    };
+    visit(null);
+    for (const folder of props.store.folders()) {
+      if (!visited.has(folder.id)) {
+        visited.add(folder.id);
+        result.push(folder);
+      }
+    }
+    return result;
+  });
+
+  const directNoteCounts = createMemo(() => {
+    const counts = new Map<string, number>();
+    for (const note of props.store.notes()) {
+      if (note.folderId) {
+        counts.set(note.folderId, (counts.get(note.folderId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  });
+
+  const folderMetrics = createMemo(() => {
+    const childrenMap = childrenByParent();
+    const direct = directNoteCounts();
+    const metrics = new Map<string, { totalNotes: number; subfolderCount: number }>();
+
+    const compute = (id: string, stack: Set<string>): { totalNotes: number; subfolderCount: number } => {
+      const cached = metrics.get(id);
+      if (cached) return cached;
+      if (stack.has(id)) return { totalNotes: 0, subfolderCount: 0 };
+      stack.add(id);
+
+      let totalNotes = direct.get(id) ?? 0;
+      let subfolderCount = 0;
+      const children = childrenMap.get(id) ?? [];
+      for (const child of children) {
+        const childMetrics = compute(child.id, stack);
+        totalNotes += childMetrics.totalNotes;
+        subfolderCount += 1 + childMetrics.subfolderCount;
+      }
+
+      stack.delete(id);
+      const entry = { totalNotes, subfolderCount };
+      metrics.set(id, entry);
+      return entry;
+    };
+
+    for (const folder of props.store.folders()) {
+      compute(folder.id, new Set());
+    }
+    return metrics;
+  });
+
+  const selectedFolder = createMemo(() => {
+    if (homeFilter() !== 'folder') return undefined;
+    const fid = homeFolderId();
+    return fid ? folderMap().get(fid) : undefined;
+  });
+
+  const selectedFolderTrail = createMemo(() => {
+    const root = selectedFolder();
+    if (!root) return [];
+    const map = folderMap();
+    const trail: Folder[] = [root];
+    const seen = new Set<string>([root.id]);
+    let curr = root;
+    while (curr.parentId && !seen.has(curr.parentId)) {
+      const parent = map.get(curr.parentId);
+      if (!parent) break;
+      seen.add(parent.id);
+      trail.unshift(parent);
+      curr = parent;
+    }
+    return trail;
+  });
+
+  const selectedSubfolderCount = createMemo(() => {
+    const sel = selectedFolder();
+    if (!sel) return 0;
+    return folderMetrics().get(sel.id)?.subfolderCount ?? 0;
+  });
+
+  const collapsibleSubfolderIds = createMemo(() => {
+    const sel = selectedFolder();
+    if (!sel) return [] as string[];
+    const childrenMap = childrenByParent();
+    const ids: string[] = [];
+    const visited = new Set<string>([sel.id]);
+    const walk = (parentId: string, depth: number) => {
+      const children = childrenMap.get(parentId) ?? [];
+      for (const child of children) {
+        if (visited.has(child.id)) continue;
+        visited.add(child.id);
+        const grandChildren = childrenMap.get(child.id) ?? [];
+        if (depth >= 1 && grandChildren.length > 0) {
+          ids.push(child.id);
+        }
+        walk(child.id, depth + 1);
+      }
+    };
+    walk(sel.id, 1);
+    return ids;
+  });
+
+  const allSubfoldersCollapsed = createMemo(() => {
+    const ids = collapsibleSubfolderIds();
+    if (ids.length === 0) return false;
+    const collapsed = collapsedTreeIds();
+    return ids.every((id) => collapsed.has(id));
+  });
+
+  const selectedFolderTreeRows = createMemo<FolderTreeRow[]>(() => {
+    const sel = selectedFolder();
+    if (!sel) return [];
+    const childrenMap = childrenByParent();
+    const direct = directNoteCounts();
+    const metrics = folderMetrics();
+    const collapsed = collapsedTreeIds();
+    const rows: FolderTreeRow[] = [];
+    const visited = new Set<string>([sel.id]);
+
+    const selChildren = childrenMap.get(sel.id) ?? [];
+    const selMetric = metrics.get(sel.id) ?? { totalNotes: 0, subfolderCount: 0 };
+    rows.push({
+      folder: sel,
+      depth: 0,
+      hasChildren: selChildren.length > 0,
+      isExpanded: true,
+      directNotes: direct.get(sel.id) ?? 0,
+      totalNotes: selMetric.totalNotes,
+      subfolderCount: selMetric.subfolderCount,
+      isRoot: true,
+      guideColumns: [],
+      isLastSibling: true,
+    });
+
+    const walk = (parentId: string, depth: number, ancestorGuides: boolean[]) => {
+      const children = childrenMap.get(parentId) ?? [];
+      children.forEach((child, index) => {
+        if (visited.has(child.id)) return;
+        visited.add(child.id);
+        const isLast = index === children.length - 1;
+        const grandChildren = childrenMap.get(child.id) ?? [];
+        const hasChildren = grandChildren.length > 0;
+        const isExpanded = !collapsed.has(child.id);
+        const childMetric = metrics.get(child.id) ?? { totalNotes: 0, subfolderCount: 0 };
+        rows.push({
+          folder: child,
+          depth,
+          hasChildren,
+          isExpanded,
+          directNotes: direct.get(child.id) ?? 0,
+          totalNotes: childMetric.totalNotes,
+          subfolderCount: childMetric.subfolderCount,
+          isRoot: false,
+          guideColumns: ancestorGuides,
+          isLastSibling: isLast,
+        });
+        if (hasChildren && isExpanded) {
+          walk(child.id, depth + 1, [...ancestorGuides, !isLast]);
+        }
+      });
+    };
+
+    walk(sel.id, 1, []);
+    return rows;
+  });
+
+  const toggleTreeFolderCollapse = (folderId: string) => {
+    setCollapsedTreeIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(folderId)) {
+        next.delete(folderId);
+      } else {
+        next.add(folderId);
+      }
+      return next;
+    });
+  };
+
+  const toggleAllSubfoldersCollapse = () => {
+    const ids = collapsibleSubfolderIds();
+    if (ids.length === 0) return;
+    if (allSubfoldersCollapsed()) {
+      setCollapsedTreeIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.delete(id);
+        return next;
+      });
+    } else {
+      setCollapsedTreeIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.add(id);
+        return next;
+      });
+    }
+  };
+
+  const startInlineSubfolder = (parent: Folder) => {
+    setCollapsedTreeIds((prev) => {
+      if (!prev.has(parent.id)) return prev;
+      const next = new Set(prev);
+      next.delete(parent.id);
+      return next;
+    });
+    setInlineSubfolderParentId(parent.id);
+    setInlineSubfolderName('');
+    setInlineSubfolderColor(parent.color || FOLDER_COLORS[0]);
+  };
+
+  const submitInlineSubfolder = () => {
+    const parentId = inlineSubfolderParentId();
+    const name = inlineSubfolderName().trim();
+    if (!parentId || !name) return;
+    props.store.createFolder(name, inlineSubfolderColor(), parentId, false);
+    setInlineSubfolderName('');
+    setInlineSubfolderParentId(null);
+  };
+
   const getFolderPath = (folder: Folder): string => {
     const map = folderMap();
     const parts: string[] = [];
@@ -241,7 +528,12 @@ export function HomePage(props: HomePageProps) {
     const q = props.store.searchQuery().trim().toLowerCase();
     const filter = homeFilter();
     const fid = homeFolderId();
-    const allowedFolders = filter === 'folder' && fid ? getSubtreeIds(fid) : null;
+    const allowedFolders =
+      filter === 'folder' && fid
+        ? includeSubfolderNotes()
+          ? getSubtreeIds(fid)
+          : new Set([fid])
+        : null;
 
     const list = props.store.notes().filter((note) => {
       if (filter === 'pinned' && !note.pinned) return false;
@@ -792,12 +1084,14 @@ export function HomePage(props: HomePageProps) {
               </div>
 
               <div class="home-folders-grid">
-                <For each={props.store.folders()}>
+                <For each={sortedFolders()}>
                   {(folder) => {
                     const isSelected = () =>
                       homeFilter() === 'folder' && homeFolderId() === folder.id;
                     const parentPath = () => getFolderPath(folder);
-                    const count = () => props.store.getFolderNoteCount(folder.id);
+                    const count = () =>
+                      folderMetrics().get(folder.id)?.totalNotes ??
+                      props.store.getFolderNoteCount(folder.id);
 
                     return (
                       <button
@@ -843,6 +1137,317 @@ export function HomePage(props: HomePageProps) {
                 </button>
               </div>
             </section>
+          </Show>
+
+          {/* Selected Folder Structure (Hierarchical List including Subfolders) */}
+          <Show when={selectedFolder()}>
+            {(activeFolder) => (
+              <section class="home-section">
+                <div class="home-section-head is-wrap">
+                  <h2>
+                    <IconList size={15} />
+                    <span>Ordnerstruktur</span>
+                  </h2>
+                  <div class="hfs-head-actions">
+                    <Show when={collapsibleSubfolderIds().length > 0}>
+                      <button
+                        type="button"
+                        class="link-btn"
+                        onClick={toggleAllSubfoldersCollapse}
+                      >
+                        {allSubfoldersCollapsed() ? 'Alle aufklappen' : 'Alle einklappen'}
+                      </button>
+                    </Show>
+                    <button
+                      type="button"
+                      class="hfs-head-btn"
+                      onClick={() => startInlineSubfolder(activeFolder())}
+                      title={`Neuen Unterordner in „${activeFolder().name}“ erstellen`}
+                    >
+                      <IconFolderPlus size={13} />
+                      <span>Unterordner</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  class="home-folder-structure-card"
+                  style={{ '--folder-color': activeFolder().color }}
+                >
+                  {/* Breadcrumb Trail */}
+                  <nav class="hfs-breadcrumb" aria-label="Ordnerpfad">
+                    <button
+                      type="button"
+                      class="hfs-crumb"
+                      onClick={() => props.store.selectFilterMode('all')}
+                    >
+                      Alle Ordner
+                    </button>
+                    <For each={selectedFolderTrail()}>
+                      {(crumb, idx) => {
+                        const isCurrent = () => idx() === selectedFolderTrail().length - 1;
+                        return (
+                          <>
+                            <span class="hfs-crumb-sep" aria-hidden="true">
+                              <IconChevronRight size={12} />
+                            </span>
+                            <Show
+                              when={!isCurrent()}
+                              fallback={
+                                <span class="hfs-crumb is-current">
+                                  <span
+                                    class="hfs-crumb-dot"
+                                    style={{ background: crumb.color }}
+                                  />
+                                  <span>{crumb.name}</span>
+                                </span>
+                              }
+                            >
+                              <button
+                                type="button"
+                                class="hfs-crumb"
+                                onClick={() => props.store.selectFolder(crumb.id)}
+                              >
+                                <span
+                                  class="hfs-crumb-dot"
+                                  style={{ background: crumb.color }}
+                                />
+                                <span>{crumb.name}</span>
+                              </button>
+                            </Show>
+                          </>
+                        );
+                      }}
+                    </For>
+                  </nav>
+
+                  {/* Hierarchical Tree List */}
+                  <div class="hfs-tree" role="tree" aria-label="Ordnerstruktur mit Unterordnern">
+                    <For each={selectedFolderTreeRows()}>
+                      {(row) => {
+                        const isInlineCreatingHere = () =>
+                          inlineSubfolderParentId() === row.folder.id;
+                        const noteSummary = () => {
+                          if (row.subfolderCount > 0 && row.directNotes !== row.totalNotes) {
+                            return `${row.directNotes} direkt · ${row.totalNotes} gesamt`;
+                          }
+                          return `${row.totalNotes} ${row.totalNotes === 1 ? 'Notiz' : 'Notizen'}`;
+                        };
+
+                        return (
+                          <>
+                            <div
+                              class="hfs-row"
+                              classList={{
+                                'is-root': row.isRoot,
+                                'is-clickable': !row.isRoot,
+                              }}
+                              style={{ '--folder-color': row.folder.color }}
+                              role="treeitem"
+                              aria-level={row.depth + 1}
+                              aria-selected={row.isRoot}
+                              aria-expanded={row.hasChildren ? row.isExpanded : undefined}
+                              onClick={() => {
+                                if (!row.isRoot) {
+                                  props.store.selectFolder(row.folder.id);
+                                }
+                              }}
+                            >
+                              <div class="hfs-left">
+                                <Show when={row.depth > 0}>
+                                  <div class="hfs-guides" aria-hidden="true">
+                                    <For each={row.guideColumns}>
+                                      {(hasLine) => (
+                                        <span
+                                          class="hfs-guide-col"
+                                          classList={{ 'has-line': hasLine }}
+                                        />
+                                      )}
+                                    </For>
+                                    <span
+                                      class="hfs-guide-col is-branch"
+                                      classList={{ 'is-last': row.isLastSibling }}
+                                    />
+                                  </div>
+                                </Show>
+
+                                <Show
+                                  when={!row.isRoot && row.hasChildren}
+                                  fallback={
+                                    <Show when={!row.isRoot}>
+                                      <span class="hfs-toggle-spacer" aria-hidden="true" />
+                                    </Show>
+                                  }
+                                >
+                                  <button
+                                    type="button"
+                                    class="hfs-toggle"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleTreeFolderCollapse(row.folder.id);
+                                    }}
+                                    title={
+                                      row.isExpanded
+                                        ? 'Unterordner einklappen'
+                                        : 'Unterordner aufklappen'
+                                    }
+                                    aria-label={
+                                      row.isExpanded
+                                        ? `${row.folder.name} einklappen`
+                                        : `${row.folder.name} aufklappen`
+                                    }
+                                  >
+                                    <Show
+                                      when={row.isExpanded}
+                                      fallback={<IconChevronRight size={13} />}
+                                    >
+                                      <IconChevronDown size={13} />
+                                    </Show>
+                                  </button>
+                                </Show>
+
+                                <span class="hfs-icon">
+                                  <IconFolder size={row.isRoot ? 16 : 15} />
+                                </span>
+
+                                <span class="hfs-name" title={row.folder.name}>
+                                  {row.folder.name}
+                                </span>
+
+                                <Show when={row.isRoot}>
+                                  <span class="hfs-root-badge">Ausgewählt</span>
+                                </Show>
+                              </div>
+
+                              <div class="hfs-right">
+                                <div class="hfs-meta">
+                                  <Show when={row.subfolderCount > 0}>
+                                    <span class="hfs-meta-pill">
+                                      {row.subfolderCount} Unterordner
+                                    </span>
+                                  </Show>
+                                  <span
+                                    class="hfs-note-count"
+                                    title={`${row.directNotes} direkte Notizen, ${row.totalNotes} insgesamt`}
+                                  >
+                                    {noteSummary()}
+                                  </span>
+                                </div>
+
+                                <div
+                                  class="hfs-actions"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <button
+                                    type="button"
+                                    class="hfs-action-btn"
+                                    onClick={() => startInlineSubfolder(row.folder)}
+                                    title={`Unterordner in „${row.folder.name}“ erstellen`}
+                                    aria-label={`Unterordner in ${row.folder.name} erstellen`}
+                                  >
+                                    <IconFolderPlus size={13} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="hfs-action-btn"
+                                    onClick={() => props.store.createNote(row.folder.id)}
+                                    title={`Neue Notiz in „${row.folder.name}“ erstellen`}
+                                    aria-label={`Neue Notiz in ${row.folder.name} erstellen`}
+                                  >
+                                    <IconPlus size={13} />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+
+                            <Show when={isInlineCreatingHere()}>
+                              <div
+                                class="hfs-inline-create"
+                                style={{ '--inline-depth': `${row.depth + 1}` }}
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <span
+                                  class="hfs-icon"
+                                  style={{ '--folder-color': inlineSubfolderColor() }}
+                                >
+                                  <IconFolderPlus size={14} />
+                                </span>
+                                <input
+                                  ref={(el) => requestAnimationFrame(() => el.focus())}
+                                  type="text"
+                                  class="hfs-inline-input"
+                                  value={inlineSubfolderName()}
+                                  onInput={(e) => setInlineSubfolderName(e.currentTarget.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      submitInlineSubfolder();
+                                    } else if (e.key === 'Escape') {
+                                      setInlineSubfolderParentId(null);
+                                    }
+                                  }}
+                                  placeholder={`Unterordner in „${row.folder.name}“…`}
+                                  aria-label={`Neuer Unterordner in ${row.folder.name}`}
+                                />
+                                <div class="folder-create-colors">
+                                  <For each={FOLDER_COLORS}>
+                                    {(c) => (
+                                      <button
+                                        type="button"
+                                        class="folder-color-dot"
+                                        classList={{ 'is-active': inlineSubfolderColor() === c }}
+                                        style={{ background: c }}
+                                        onClick={() => setInlineSubfolderColor(c)}
+                                        aria-label={`Farbe ${c}`}
+                                      />
+                                    )}
+                                  </For>
+                                </div>
+                                <button
+                                  type="button"
+                                  class="btn-primary folder-create-submit"
+                                  disabled={!inlineSubfolderName().trim()}
+                                  onClick={submitInlineSubfolder}
+                                >
+                                  Erstellen
+                                </button>
+                                <button
+                                  type="button"
+                                  class="icon-btn-xs"
+                                  onClick={() => setInlineSubfolderParentId(null)}
+                                  title="Abbrechen"
+                                  aria-label="Abbrechen"
+                                >
+                                  <IconX size={13} />
+                                </button>
+                              </div>
+                            </Show>
+                          </>
+                        );
+                      }}
+                    </For>
+                  </div>
+
+                  <Show
+                    when={
+                      selectedSubfolderCount() === 0 &&
+                      inlineSubfolderParentId() !== activeFolder().id
+                    }
+                  >
+                    <div class="hfs-empty-subfolders">
+                      <span>Keine Unterordner in „{activeFolder().name}“.</span>
+                      <button
+                        type="button"
+                        class="link-btn"
+                        onClick={() => startInlineSubfolder(activeFolder())}
+                      >
+                        + Unterordner erstellen
+                      </button>
+                    </div>
+                  </Show>
+                </div>
+              </section>
+            )}
           </Show>
 
           {/* Pinned Notes Highlight Row (only when showing unfiltered overview) */}
@@ -903,6 +1508,21 @@ export function HomePage(props: HomePageProps) {
                       Ordner: {folderMap().get(fid())?.name}
                     </span>
                   )}
+                </Show>
+                <Show when={homeFilter() === 'folder' && selectedSubfolderCount() > 0}>
+                  <button
+                    type="button"
+                    class="home-filter-chip is-scope-toggle"
+                    classList={{ 'is-active-soft': includeSubfolderNotes() }}
+                    onClick={() => setIncludeSubfolderNotes((v) => !v)}
+                    title={
+                      includeSubfolderNotes()
+                        ? 'Zeigt Notizen aus diesem Ordner und allen Unterordnern — klicken für nur direkte Notizen'
+                        : 'Zeigt nur direkte Notizen dieses Ordners — klicken um Unterordner einzuschließen'
+                    }
+                  >
+                    {includeSubfolderNotes() ? 'Inkl. Unterordner' : 'Nur dieser Ordner'}
+                  </button>
                 </Show>
               </div>
 
