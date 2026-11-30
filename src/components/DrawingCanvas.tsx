@@ -1112,6 +1112,25 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     return fitScale * zoom();
   });
 
+  // Explicit stage width avoids WebKit's stale nested `width: max-content` calculation
+  // inside flex-column scroll containers when zooming in dynamically.
+  const stageContentWidth = createMemo(() => {
+    const scale = docScale();
+    const padX = isPresenting() ? 28 : 48;
+    const list = isPresenting() ? (page() ? [page()!] : []) : pages();
+    let maxSheetW = 0;
+    for (const p of list) {
+      const w = Math.max(120, Math.round(p.width * scale));
+      if (w > maxSheetW) maxSheetW = w;
+    }
+    return maxSheetW > 0 ? maxSheetW + padX : 0;
+  });
+
+  const stageContentWidthCss = createMemo(() => {
+    const w = stageContentWidth();
+    return w > 0 ? `max(100%, ${w}px)` : '100%';
+  });
+
   const resolvedPaperBg = createMemo(() =>
     resolvePaperBackgroundColor(paperConfig(), props.store.theme())
   );
@@ -1445,6 +1464,16 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     });
   }
 
+  // Release detached continuous-viewport refs immediately when entering Infinite mode
+  createEffect(() => {
+    if (isInfiniteMode()) {
+      viewportRef = undefined;
+      scrollContentRef = undefined;
+      zoomStageRef = undefined;
+      setViewportEl(undefined);
+    }
+  });
+
   // Observe continuous viewport width & height (remount-safe when toggling infinite <-> pages)
   createEffect(() => {
     const el = viewportEl();
@@ -1491,6 +1520,8 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       lastY: number;
       startScrollLeft: number;
       startScrollTop: number;
+      scrollLeftFloat: number;
+      scrollTopFloat: number;
       startTime: number;
       lastMoveTs: number;
       velX: number;
@@ -1524,6 +1555,8 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     let momentumVx = 0;
     let momentumVy = 0;
     let momentumLastTs = 0;
+    let momentumScrollLeft = 0;
+    let momentumScrollTop = 0;
 
     const stopMomentum = () => {
       if (momentumRafId !== null) {
@@ -1541,6 +1574,8 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       momentumVx = Math.max(-56, Math.min(56, vx));
       momentumVy = Math.max(-56, Math.min(56, vy));
       momentumLastTs = performance.now();
+      momentumScrollLeft = vp.scrollLeft;
+      momentumScrollTop = vp.scrollTop;
 
       const step = (now: number) => {
         momentumRafId = null;
@@ -1552,8 +1587,18 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
         momentumLastTs = now;
         const frames = dtMs / 16.67;
 
-        vp.scrollLeft -= momentumVx * frames;
-        vp.scrollTop -= momentumVy * frames;
+        const maxScrollLeft = Math.max(0, vp.scrollWidth - vp.clientWidth);
+        const maxScrollTop = Math.max(0, vp.scrollHeight - vp.clientHeight);
+        momentumScrollLeft = Math.max(
+          0,
+          Math.min(maxScrollLeft, momentumScrollLeft - momentumVx * frames)
+        );
+        momentumScrollTop = Math.max(
+          0,
+          Math.min(maxScrollTop, momentumScrollTop - momentumVy * frames)
+        );
+        vp.scrollLeft = momentumScrollLeft;
+        vp.scrollTop = momentumScrollTop;
 
         const decay = Math.pow(0.942, frames);
         momentumVx *= decay;
@@ -1793,8 +1838,9 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
         !pinch
       ) {
         const t = fingerTouches[0];
-        const onCanvas =
-          e.target instanceof Element && Boolean(e.target.closest('.drawing-canvas'));
+        const onCanvas = Boolean(
+          getTargetElement(e.target)?.closest('.drawing-canvas, .canvas-occ-practice-canvas')
+        );
         const isDrawingTool =
           tool() !== 'text' && tool() !== 'scribble' && tool() !== 'select';
 
@@ -1810,6 +1856,8 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
             lastY: t.clientY,
             startScrollLeft: vp.scrollLeft,
             startScrollTop: vp.scrollTop,
+            scrollLeftFloat: vp.scrollLeft,
+            scrollTopFloat: vp.scrollTop,
             startTime: now,
             lastMoveTs: now,
             velX: 0,
@@ -1932,7 +1980,8 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
             return;
           }
           oneFingerPan.engaged = true;
-          const canScrollX = vp.scrollWidth > vp.clientWidth + 2;
+          const canScrollX =
+            vp.scrollWidth > vp.clientWidth + 2 || stageContentWidth() > vp.clientWidth + 2;
           const canScrollY = vp.scrollHeight > vp.clientHeight + 2;
           oneFingerPan.axis = createScrollAxisState(
             oneFingerPan.startX,
@@ -1942,12 +1991,14 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
             canScrollX,
             canScrollY
           );
+          oneFingerPan.scrollLeftFloat = vp.scrollLeft;
+          oneFingerPan.scrollTopFloat = vp.scrollTop;
           const excessRatio = moved > 0 ? Math.max(0, (moved - oneFingerPan.threshold) / moved) : 0;
           oneFingerPan.lastX = t.clientX - totalDx * excessRatio;
           oneFingerPan.lastY = t.clientY - totalDy * excessRatio;
         }
 
-        e.preventDefault();
+        if (e.cancelable) e.preventDefault();
 
         const rawDx = t.clientX - oneFingerPan.lastX;
         const rawDy = t.clientY - oneFingerPan.lastY;
@@ -1960,8 +2011,18 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
           ? filterScrollDelta(oneFingerPan.axis, rawDx, rawDy, t.clientX, t.clientY)
           : { appliedDx: rawDx, appliedDy: rawDy };
 
-        vp.scrollLeft -= appliedDx;
-        vp.scrollTop -= appliedDy;
+        const maxScrollLeft = Math.max(0, vp.scrollWidth - vp.clientWidth);
+        const maxScrollTop = Math.max(0, vp.scrollHeight - vp.clientHeight);
+        oneFingerPan.scrollLeftFloat = Math.max(
+          0,
+          Math.min(maxScrollLeft, oneFingerPan.scrollLeftFloat - appliedDx)
+        );
+        oneFingerPan.scrollTopFloat = Math.max(
+          0,
+          Math.min(maxScrollTop, oneFingerPan.scrollTopFloat - appliedDy)
+        );
+        vp.scrollLeft = oneFingerPan.scrollLeftFloat;
+        vp.scrollTop = oneFingerPan.scrollTopFloat;
 
         const norm = 16.67 / dtMs;
         oneFingerPan.velX =
@@ -1977,12 +2038,13 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
 
       // Block Safari native scroll/bounce for ignored resting palms or finger-drawing canvas
       if (!isInteractiveTarget(e.target)) {
-        const onCanvas =
-          e.target instanceof Element && Boolean(e.target.closest('.drawing-canvas'));
+        const onCanvas = Boolean(
+          getTargetElement(e.target)?.closest('.drawing-canvas, .canvas-occ-practice-canvas')
+        );
         const isDrawingTool =
           tool() !== 'text' && tool() !== 'scribble' && tool() !== 'select';
         if ((onCanvas && isDrawingTool) || stylusOnly() || isAnyPenStrokeActive()) {
-          e.preventDefault();
+          if (e.cancelable) e.preventDefault();
         }
       }
     };
@@ -4798,8 +4860,16 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
             }
           }}
         >
-        <div ref={scrollContentRef} class="canvas-scroll-content">
-          <div ref={zoomStageRef} class="canvas-zoom-stage">
+        <div
+          ref={scrollContentRef}
+          class="canvas-scroll-content"
+          style={{ width: stageContentWidthCss() }}
+        >
+          <div
+            ref={zoomStageRef}
+            class="canvas-zoom-stage"
+            style={{ width: stageContentWidthCss() }}
+          >
             <For each={visiblePageIds()}>
               {(pid, idx) => (
                 <CanvasPageSheet

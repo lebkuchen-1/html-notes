@@ -3108,19 +3108,17 @@ body.is-sidebar-dragging * {
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
+  touch-action: none;
   display: block;
   padding: 0;
 }
 
 .canvas-scroll-content {
   min-width: 100%;
-  width: max-content;
 }
 
 .canvas-zoom-stage {
   min-width: 100%;
-  width: max-content;
   padding: 20px 24px 52px;
   display: flex;
   flex-direction: column;
