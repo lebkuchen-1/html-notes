@@ -7,12 +7,10 @@
 ---
 
 ## Zuletzt umgesetzt (abgeschlossen)
-1. **Launcher-Tabs (`Grid` | `Ordnerliste`) mit gemeinsamer Sortierung auf der Startseite (`src/components/HomePage.tsx`, `src/styles.css`):**
-   - Flache Grid-Ansicht und hierarchische Ordner-/Listenansicht (inkl. Unterordner & Notizen) zu einer einheitlichen Launcher-Sektion mit **Tab-Umschalter (`Grid` | `Ordnerliste`)** und **einem einzigen `Sortieren:`-Menü** (`Zuletzt bearbeitet`, `Nutzersortierung`, `Erstellungsdatum`, `Titel (A–Z)`) zusammengeführt.
-   - **Tab `Ordnerliste`:** Zeigt beim ausgewählten Ordner die klickbare Breadcrumb-Leiste (`Alle Ordner › Eltern › Ausgewählter Ordner`) und darunter den vollständigen Baum aus Unterordnern und Notizen (analog zur Seitenleiste, inkl. `Alle einklappen`/`Alle aufklappen`, Suchfilter-Integration und Sortierung); bei `Alle Notizen` den kompletten Ordner-/Notizbaum inkl. `Ohne Ordner`; bei `Angepinnt`/`Ohne Ordner` eine kompakte Notizliste.
-   - **Tab `Grid`:** Flache Kachelansicht mit Live-Vorschauen, `Nutzersortierung` (exakte Seitenleisten-/Drag-&-Drop-Reihenfolge) sowie optionalem `Inkl. Unterordner`/`Nur dieser Ordner`-Umschalter bei ausgewähltem Ordner mit Unterordnern.
-   - Alle überflüssigen `Unterordner`-Knöpfe in Kopfzeile, Baumzeilen und Leerzustand entfernt.
-   - Die Ordnerkarten in `.home-folders-grid` folgen konsistent der hierarchischen `sortOrder`-Sortierung.
+1. **Automatisches Scrollen zum aktiven Tab in der Tab-Leiste (`src/components/NoteTabs.tsx`, `src/store/notesStore.ts`):**
+   - Beim Anklicken, Öffnen, Erstellen, Duplizieren oder Aktivieren einer Notiz (Startseite, Seitenleiste, Karteikarten-Sprung oder Tab-Leiste — auch beim erneuten Klick auf die bereits aktive Notiz) scrollt `.note-tabs-list` horizontal weich (`scrollTo({ left, behavior: 'smooth' })`, nur auf der Tab-Leiste selbst, iPadOS-sicher) zum zugehörigen Tab.
+   - Vollständig außerhalb des Sichtbereichs liegende Tabs werden mittig in die Tab-Leiste gerückt; nur teilweise angeschnittene Tabs werden mit Randabstand ins Sichtfeld geschoben; bereits vollständig sichtbare Tabs bleiben ruhig stehen.
+   - Schließen oder Umsortieren inaktiver Tabs löst kein ungewolltes Zurückspringen aus.
 
 ## Offene Punkte
 - Keine offenen Punkte.

@@ -90,6 +90,7 @@ export function createNotesStore() {
   const [notes, setNotes] = createSignal<Note[]>([]);
   const [folders, setFolders] = createSignal<Folder[]>([]);
   const [activeNoteId, setActiveNoteId] = createSignal<string | null>(null);
+  const [noteActivationSeq, setNoteActivationSeq] = createSignal<number>(0);
   const [openTabIds, setOpenTabIds] = createSignal<string[]>([]);
   const [activeScreen, setActiveScreen] = createSignal<ActiveScreen>('home');
   const [settingsTab, setSettingsTab] = createSignal<SettingsScopeTab>('global');
@@ -696,6 +697,7 @@ export function createNotesStore() {
       updateNoteById(noteId, (curr) => ({ ...curr, activePageId: pageId }));
     }
     setActiveScreen('note');
+    setNoteActivationSeq((s) => s + 1);
   };
 
   const reviewFlashcard = (cardKey: string, rating: FlashcardRating) => {
@@ -1008,6 +1010,7 @@ export function createNotesStore() {
     setOpenTabIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
     setActiveNoteId(id);
     setActiveScreen('note');
+    setNoteActivationSeq((s) => s + 1);
   };
 
   const closeTab = (id: string) => {
@@ -1032,6 +1035,7 @@ export function createNotesStore() {
     setOpenTabIds([keepId]);
     setActiveNoteId(keepId);
     setActiveScreen('note');
+    setNoteActivationSeq((s) => s + 1);
   };
 
   const moveTab = (fromId: string, toId: string) => {
@@ -1356,6 +1360,7 @@ export function createNotesStore() {
     setActiveNoteId(note.id);
     setViewMode(s.defaultViewMode);
     setActiveScreen('note');
+    setNoteActivationSeq((n) => n + 1);
     if (window.innerWidth < 900) {
       setSidebarOpen(false);
     }
@@ -1409,6 +1414,7 @@ export function createNotesStore() {
     setActiveNoteId(note.id);
     setViewMode(options.viewMode ?? settings().defaultViewMode);
     setActiveScreen('note');
+    setNoteActivationSeq((n) => n + 1);
     if (window.innerWidth < 900) {
       setSidebarOpen(false);
     }
@@ -1461,6 +1467,7 @@ export function createNotesStore() {
     setActiveNoteId(note.id);
     setViewMode(options?.viewMode ?? settings().defaultViewMode);
     setActiveScreen('note');
+    setNoteActivationSeq((n) => n + 1);
     if (window.innerWidth < 900) {
       setSidebarOpen(false);
     }
@@ -1683,6 +1690,7 @@ export function createNotesStore() {
     });
     setActiveNoteId(copy.id);
     setActiveScreen('note');
+    setNoteActivationSeq((n) => n + 1);
     showToast('Notiz dupliziert');
   };
 
@@ -2757,6 +2765,7 @@ export function createNotesStore() {
     notes,
     folders,
     activeNoteId,
+    noteActivationSeq,
     setActiveNoteId,
     activeScreen,
     settingsTab,

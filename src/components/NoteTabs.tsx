@@ -13,12 +13,118 @@ export function NoteTabs(props: NoteTabsProps) {
   const [editingTabId, setEditingTabId] = createSignal<string | null>(null);
   let stripRef: HTMLDivElement | undefined;
   let titleInputRef: HTMLInputElement | undefined;
+  let homeTabRef: HTMLButtonElement | undefined;
+  let flashcardsTabRef: HTMLButtonElement | undefined;
+  const tabRefs = new Map<string, HTMLElement>();
+  let hasScrolledOnce = false;
+
+  const scrollTargetTabIntoView = (
+    targetEl: HTMLElement | undefined,
+    behavior: ScrollBehavior
+  ): boolean => {
+    if (!stripRef || !targetEl) return false;
+    const stripRect = stripRef.getBoundingClientRect();
+    const tabRect = targetEl.getBoundingClientRect();
+    if (stripRect.width <= 0 || tabRect.width <= 0) return false;
+
+    const maxScroll = Math.max(0, stripRef.scrollWidth - stripRef.clientWidth);
+    if (maxScroll <= 0) return true;
+
+    const rawPad = Math.min(20, Math.floor(stripRect.width * 0.08));
+    const pad = tabRect.width >= stripRect.width - rawPad * 2 ? 0 : rawPad;
+
+    const isComfortablyVisible =
+      tabRect.left >= stripRect.left + pad &&
+      tabRect.right <= stripRect.right - pad;
+    const isVisibleAtStartEdge =
+      stripRef.scrollLeft <= 1 &&
+      tabRect.left >= stripRect.left - 1 &&
+      tabRect.right <= stripRect.right - pad;
+    const isVisibleAtEndEdge =
+      stripRef.scrollLeft >= maxScroll - 1 &&
+      tabRect.left >= stripRect.left + pad &&
+      tabRect.right <= stripRect.right + 1;
+
+    if (isComfortablyVisible || isVisibleAtStartEdge || isVisibleAtEndEdge) {
+      return true;
+    }
+
+    const tabLeftInContent = stripRef.scrollLeft + (tabRect.left - stripRect.left);
+    const tabRightInContent = tabLeftInContent + tabRect.width;
+    const isCompletelyOffscreen =
+      tabRect.right <= stripRect.left + 4 || tabRect.left >= stripRect.right - 4;
+
+    let nextScrollLeft: number;
+    if (isCompletelyOffscreen) {
+      nextScrollLeft = tabLeftInContent - (stripRect.width - tabRect.width) / 2;
+    } else if (tabRect.left < stripRect.left + pad) {
+      nextScrollLeft = tabLeftInContent - pad;
+    } else {
+      nextScrollLeft = tabRightInContent - stripRect.width + pad;
+    }
+
+    const clamped = Math.max(0, Math.min(maxScroll, Math.round(nextScrollLeft)));
+    if (Math.abs(clamped - stripRef.scrollLeft) <= 1) return true;
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const effectiveBehavior: ScrollBehavior = prefersReducedMotion ? 'auto' : behavior;
+
+    if (typeof stripRef.scrollTo === 'function') {
+      stripRef.scrollTo({
+        left: clamped,
+        behavior: effectiveBehavior,
+      });
+    } else {
+      stripRef.scrollLeft = clamped;
+    }
+    return true;
+  };
 
   // Exit inline tab rename whenever switching active note or screen
   createEffect(() => {
     void props.store.activeNoteId();
     void props.store.activeScreen();
     setEditingTabId(null);
+  });
+
+  // Scroll the active note (or screen) tab into view whenever a note/tab is activated
+  createEffect(() => {
+    const screen = props.store.activeScreen();
+    const activeId = props.store.activeNoteId();
+    const seq = props.store.noteActivationSeq();
+    const editingId = editingTabId();
+
+    const targetId = editingId ?? (screen === 'note' ? activeId : null);
+    const behavior: ScrollBehavior =
+      hasScrolledOnce || seq > 0 || Boolean(editingId) ? 'smooth' : 'auto';
+    hasScrolledOnce = true;
+
+    let rafId = 0;
+    let retryRafId = 0;
+
+    const resolveTarget = (): HTMLElement | undefined => {
+      if (targetId) return tabRefs.get(targetId);
+      if (screen === 'home') return homeTabRef;
+      if (screen === 'flashcards') return flashcardsTabRef;
+      return undefined;
+    };
+
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      if (!scrollTargetTabIntoView(resolveTarget(), behavior)) {
+        retryRafId = requestAnimationFrame(() => {
+          retryRafId = 0;
+          scrollTargetTabIntoView(resolveTarget(), behavior);
+        });
+      }
+    });
+
+    onCleanup(() => {
+      if (rafId) cancelAnimationFrame(rafId);
+      if (retryRafId) cancelAnimationFrame(retryRafId);
+    });
   });
 
   onMount(() => {
@@ -77,6 +183,7 @@ export function NoteTabs(props: NoteTabsProps) {
       >
         {/* Pinned Start / Overview Tab */}
         <button
+          ref={homeTabRef}
           type="button"
           role="tab"
           aria-selected={props.store.activeScreen() === 'home'}
@@ -93,6 +200,7 @@ export function NoteTabs(props: NoteTabsProps) {
 
         {/* Pinned Flashcards Tab */}
         <button
+          ref={flashcardsTabRef}
           type="button"
           role="tab"
           aria-selected={props.store.activeScreen() === 'flashcards'}
@@ -139,6 +247,12 @@ export function NoteTabs(props: NoteTabsProps) {
 
                   return (
                     <div
+                      ref={(el) => {
+                        tabRefs.set(tabId, el);
+                        onCleanup(() => {
+                          if (tabRefs.get(tabId) === el) tabRefs.delete(tabId);
+                        });
+                      }}
                       role="tab"
                       tabIndex={0}
                       aria-selected={isActive()}
