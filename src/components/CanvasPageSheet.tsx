@@ -2025,6 +2025,7 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
           {/* Dual-Layer Canvas Sheet (Base Static Layer + 120Hz Live Ink Overlay) */}
           <div
             class="canvas-sheet"
+            data-page-id={props.pageId}
             classList={{
               'is-active-sheet': isActivePage(),
               'is-sheet-drop': isSheetDragOver(),

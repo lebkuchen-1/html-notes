@@ -1,4 +1,5 @@
 import {
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -129,6 +130,7 @@ import {
   IconEye,
   IconEyeOff,
   IconFileUp,
+  IconFitWidth,
   IconFountainPen,
   IconHighlighter,
   IconImage,
@@ -324,6 +326,7 @@ const LASER_COLOR_INDEX_KEY = 'solid-notes:laser-color-index';
 const LASER_MODE_KEY = 'solid-notes:laser-mode';
 const LASER_SIZE_KEY = 'solid-notes:laser-size';
 const LASER_FADE_KEY = 'solid-notes:laser-fade';
+const FIT_TO_WIDTH_KEY = 'solid-notes:fit-to-width';
 
 function loadStoredLaserMode(): LaserMode {
   try {
@@ -629,14 +632,21 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   createEffect(() => saveStorageValue(BRUSH_DYNAMICS_KEY, String(brushDynamics())));
 
   const [zoom, setZoom] = createSignal<number>(1);
+  const [fitToWidth, setFitToWidth] = createSignal<boolean>(
+    loadStoredBool(FIT_TO_WIDTH_KEY, false)
+  );
   const [infiniteZoom, setInfiniteZoom] = createSignal<number>(1);
   const [liveZoomPreview, setLiveZoomPreview] = createSignal<number | null>(null);
+  const [livePinchStartZoom, setLivePinchStartZoom] = createSignal<number | null>(null);
   const [viewportWidth, setViewportWidth] = createSignal<number>(720);
   const [viewportHeight, setViewportHeight] = createSignal<number>(600);
   const [viewportEl, setViewportEl] = createSignal<HTMLDivElement | undefined>(undefined);
   const [lastPointerType, setLastPointerType] = createSignal<string | null>(null);
   const [presentHudHidden, setPresentHudHidden] = createSignal<boolean>(false);
   let zoomBeforePresentation = 1;
+  let fitToWidthBeforePresentation = false;
+
+  createEffect(() => saveStorageValue(FIT_TO_WIDTH_KEY, fitToWidth() ? '1' : '0'));
 
   const effSettings = () => props.store.effectiveSettings();
   const canvasMode = () => effSettings().canvasMode;
@@ -1095,31 +1105,181 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     }
   );
 
-  // One consistent scale across all pages in continuous mode, or full fit-to-screen in Presentation Mode
-  const docScale = createMemo(() => {
-    if (isPresenting()) {
-      const p = page();
-      if (!p) return 1;
-      const availW = Math.max(240, viewportWidth() - 28);
-      const availH = Math.max(240, viewportHeight() - 28);
-      const fit = Math.min(availW / p.width, availH / p.height);
-      return fit * zoom();
-    }
+  const baseFitScale = createMemo(() => {
     const list = pages();
     const maxW = list.reduce((m, p) => Math.max(m, p.width), 960);
-    const availableW = Math.max(260, viewportWidth() - 48);
-    const fitScale = Math.min(1, availableW / maxW);
-    return fitScale * zoom();
+    const availableW = Math.max(260, Math.floor(viewportWidth() - 48));
+    return Math.min(1, availableW / maxW);
   });
+
+  const getScaleForPageSize = (pageWidth: number, pageHeight: number): number => {
+    if (isPresenting()) {
+      const availW = Math.max(240, viewportWidth() - 28);
+      const availH = Math.max(240, viewportHeight() - 28);
+      const fit = Math.min(
+        availW / Math.max(1, pageWidth),
+        availH / Math.max(1, pageHeight)
+      );
+      return fit * zoom();
+    }
+    if (fitToWidth()) {
+      const availableW = Math.max(260, Math.floor(viewportWidth() - 48));
+      return availableW / Math.max(1, pageWidth);
+    }
+    return baseFitScale() * zoom();
+  };
+
+  const getScaleForPageId = (pageId: string): number => {
+    const target = pages().find((p) => p.id === pageId) ?? page();
+    if (!target) return baseFitScale() * zoom();
+    return getScaleForPageSize(target.width, target.height);
+  };
+
+  // Scale of the currently active page (uniform across pages in manual mode, per-page width in fitToWidth mode)
+  const docScale = createMemo(() => {
+    const p = page();
+    if (!p) return baseFitScale() * zoom();
+    return getScaleForPageSize(p.width, p.height);
+  });
+
+  // Equivalent manual `zoom()` factor matching a page's current visual scale (for seamless exit from fitToWidth)
+  const getEquivalentManualZoom = (targetPageId?: string | null): number => {
+    const base = baseFitScale();
+    if (base <= 0) return zoom();
+    const target =
+      (targetPageId ? pages().find((p) => p.id === targetPageId) : undefined) ?? page();
+    if (!target) return zoom();
+    const pageScale = getScaleForPageSize(target.width, target.height);
+    return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, pageScale / base));
+  };
+
+  const displayedZoomPercent = createMemo(() => {
+    if (isInfiniteMode()) {
+      return infiniteZoom() * 100;
+    }
+    const preview = liveZoomPreview();
+    if (preview !== null) {
+      return preview * 100;
+    }
+    if (fitToWidth() && !isPresenting()) {
+      const base = baseFitScale();
+      const activeScale = docScale();
+      return (base > 0 ? activeScale / base : 1) * 100;
+    }
+    return zoom() * 100;
+  });
+
+  const findViewportSheetAnchor = (clientX: number, clientY: number) => {
+    const vp = viewportRef;
+    if (!vp) return null;
+    const sheets = vp.querySelectorAll<HTMLElement>('.canvas-sheet');
+    let bestEl: HTMLElement | null = null;
+    let bestDist = Infinity;
+    let bestRect: DOMRect | null = null;
+
+    sheets.forEach((sheet) => {
+      const rect = sheet.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const clampedX = Math.max(rect.left, Math.min(rect.right, clientX));
+      const clampedY = Math.max(rect.top, Math.min(rect.bottom, clientY));
+      const d = Math.hypot(clientX - clampedX, clientY - clampedY);
+      if (d < bestDist) {
+        bestDist = d;
+        bestEl = sheet;
+        bestRect = rect;
+      }
+    });
+
+    if (!bestEl || !bestRect) return null;
+    const el: HTMLElement = bestEl;
+    const r: DOMRect = bestRect;
+    return {
+      el,
+      pageId: el.dataset.pageId ?? null,
+      relX: (clientX - r.left) / r.width,
+      relY: (clientY - r.top) / r.height,
+    };
+  };
+
+  const applyAnchoredZoomChange = (mutate: () => void, resetScrollX = false) => {
+    const vp = viewportRef;
+    if (!vp) {
+      batch(mutate);
+      return;
+    }
+    const vpRect = vp.getBoundingClientRect();
+    const cx = vpRect.left + vpRect.width / 2;
+    const cy = vpRect.top + vpRect.height / 2;
+    const anchor = findViewportSheetAnchor(cx, cy);
+    ignoreScrollSyncUntil = performance.now() + 260;
+    batch(mutate);
+    if (anchor && anchor.el.isConnected) {
+      const newRect = anchor.el.getBoundingClientRect();
+      const newX = newRect.left + anchor.relX * newRect.width;
+      const newY = newRect.top + anchor.relY * newRect.height;
+      vp.scrollTop += newY - cy;
+      if (resetScrollX) {
+        vp.scrollLeft = 0;
+      } else {
+        vp.scrollLeft += newX - cx;
+      }
+    } else if (resetScrollX) {
+      vp.scrollLeft = 0;
+    }
+  };
+
+  const toggleFitToWidth = () => {
+    if (isInfiniteMode() || isPresenting()) return;
+    const next = !fitToWidth();
+    applyAnchoredZoomChange(() => {
+      setFitToWidth(next);
+      if (!next) {
+        setZoom(1);
+      }
+    }, next);
+  };
+
+  const stepPagesZoom = (delta: number) => {
+    const vp = viewportRef;
+    const centerAnchor = vp
+      ? findViewportSheetAnchor(
+          vp.getBoundingClientRect().left + vp.clientWidth / 2,
+          vp.getBoundingClientRect().top + vp.clientHeight / 2
+        )
+      : null;
+    const baseZ =
+      fitToWidth() && !isPresenting()
+        ? getEquivalentManualZoom(centerAnchor?.pageId ?? page()?.id)
+        : zoom();
+    const nextZoom = Math.max(
+      MIN_ZOOM,
+      Math.min(MAX_ZOOM, Math.round((baseZ + delta) * 100) / 100)
+    );
+    applyAnchoredZoomChange(() => {
+      if (fitToWidth() && !isPresenting()) {
+        setFitToWidth(false);
+      }
+      setZoom(nextZoom);
+    });
+  };
+
+  const resetPagesZoom = () => {
+    applyAnchoredZoomChange(() => {
+      if (fitToWidth() && !isPresenting()) {
+        setFitToWidth(false);
+      }
+      setZoom(1);
+    }, true);
+  };
 
   // Explicit stage width avoids WebKit's stale nested `width: max-content` calculation
   // inside flex-column scroll containers when zooming in dynamically.
   const stageContentWidth = createMemo(() => {
-    const scale = docScale();
     const padX = isPresenting() ? 28 : 48;
     const list = isPresenting() ? (page() ? [page()!] : []) : pages();
     let maxSheetW = 0;
     for (const p of list) {
+      const scale = getScaleForPageSize(p.width, p.height);
       const w = Math.max(120, Math.round(p.width * scale));
       if (w > maxSheetW) maxSheetW = w;
     }
@@ -1439,6 +1599,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
         setMoreToolsMenuOpen(false);
         setPresentHudHidden(false);
         zoomBeforePresentation = zoom();
+        fitToWidthBeforePresentation = fitToWidth();
         setZoom(1);
         if (
           tool() !== 'laser' &&
@@ -1454,7 +1615,10 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
         }
       } else if (!presenting && wasPresenting) {
         setPresentHudHidden(false);
-        setZoom(zoomBeforePresentation);
+        batch(() => {
+          setFitToWidth(fitToWidthBeforePresentation);
+          setZoom(zoomBeforePresentation);
+        });
         const currId = page()?.id;
         if (currId && !isInfiniteMode()) {
           requestAnimationFrame(() => scrollToPage(currId, 'auto'));
@@ -1507,6 +1671,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
 
     interface SheetAnchor {
       el: HTMLElement;
+      pageId: string | null;
       relX: number;
       relY: number;
     }
@@ -1542,6 +1707,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       lastMidX: number;
       lastMidY: number;
       targetZoom: number;
+      didZoom: boolean;
       anchor: SheetAnchor | null;
     }
 
@@ -1659,9 +1825,11 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       });
 
       if (!bestEl || !bestRect) return null;
+      const el: HTMLElement = bestEl;
       const r: DOMRect = bestRect;
       return {
-        el: bestEl,
+        el,
+        pageId: el.dataset.pageId ?? null,
         relX: (clientX - r.left) / r.width,
         relY: (clientY - r.top) / r.height,
       };
@@ -1683,7 +1851,12 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       const midX = (t0.clientX + t1.clientX) / 2;
       const midY = (t0.clientY + t1.clientY) / 2;
       const dist = Math.max(12, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
-      const currZoom = zoom();
+      const anchor = findAnchorSheet(midX, midY);
+      const currZoom =
+        fitToWidth() && !isPresenting()
+          ? getEquivalentManualZoom(anchor?.pageId ?? page()?.id)
+          : zoom();
+      setLivePinchStartZoom(currZoom);
 
       // Lock scrollable box dimensions during pinch so zooming out NEVER causes Safari
       // to clamp vp.scrollLeft / vp.scrollTop mid-gesture!
@@ -1704,7 +1877,8 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
         lastMidX: midX,
         lastMidY: midY,
         targetZoom: currZoom,
-        anchor: findAnchorSheet(midX, midY),
+        didZoom: false,
+        anchor,
       };
     };
 
@@ -1718,15 +1892,23 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       }
       unlockScrollContentSize();
       setLiveZoomPreview(null);
+      setLivePinchStartZoom(null);
 
       if (!commit) return;
 
-      const committedZoom = Math.max(
-        MIN_ZOOM,
-        Math.min(MAX_ZOOM, Math.round(g.targetZoom * 100) / 100)
-      );
-      ignoreScrollSyncUntil = performance.now() + 260;
-      setZoom(committedZoom);
+      if (g.didZoom) {
+        const committedZoom = Math.max(
+          MIN_ZOOM,
+          Math.min(MAX_ZOOM, Math.round(g.targetZoom * 100) / 100)
+        );
+        ignoreScrollSyncUntil = performance.now() + 260;
+        batch(() => {
+          if (fitToWidth() && !isPresenting()) {
+            setFitToWidth(false);
+          }
+          setZoom(committedZoom);
+        });
+      }
 
       // Re-anchor scroll synchronously so the pinched spot stays pinned under the fingers
       if (g.anchor && g.anchor.el.isConnected) {
@@ -1937,10 +2119,14 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
         }
 
         const dist = Math.max(12, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+        const distRatio = dist / g.startDist;
+        if (Math.abs(distRatio - 1) >= 0.02) {
+          g.didZoom = true;
+        }
 
         const nextZoom = Math.max(
           MIN_ZOOM,
-          Math.min(MAX_ZOOM, g.startZoom * (dist / g.startDist))
+          Math.min(MAX_ZOOM, g.startZoom * distRatio)
         );
         g.targetZoom = nextZoom;
         g.lastMidX = midX;
@@ -2098,18 +2284,28 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     const handleWheelZoom = (e: WheelEvent) => {
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
+      if (e.deltaY === 0) return;
       stopMomentum();
 
       const anchor = findAnchorSheet(e.clientX, e.clientY);
+      const currentZoom =
+        fitToWidth() && !isPresenting()
+          ? getEquivalentManualZoom(anchor?.pageId ?? page()?.id)
+          : zoom();
       const factor = Math.exp(-e.deltaY * 0.0045);
       const nextZoom = Math.max(
         MIN_ZOOM,
-        Math.min(MAX_ZOOM, Math.round(zoom() * factor * 100) / 100)
+        Math.min(MAX_ZOOM, Math.round(currentZoom * factor * 100) / 100)
       );
-      if (nextZoom === zoom()) return;
+      if (!fitToWidth() && nextZoom === zoom()) return;
 
       ignoreScrollSyncUntil = performance.now() + 180;
-      setZoom(nextZoom);
+      batch(() => {
+        if (fitToWidth() && !isPresenting()) {
+          setFitToWidth(false);
+        }
+        setZoom(nextZoom);
+      });
 
       if (anchor && anchor.el.isConnected) {
         const newRect = anchor.el.getBoundingClientRect();
@@ -2724,10 +2920,10 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
 
   const livePagesScale = createMemo(() => {
     const base = docScale();
-    const z = zoom();
     const preview = liveZoomPreview();
-    if (preview !== null && z > 0) {
-      return base * (preview / z);
+    const refZoom = livePinchStartZoom() ?? zoom();
+    if (preview !== null && refZoom > 0) {
+      return base * (preview / refZoom);
     }
     return base;
   });
@@ -2874,6 +3070,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   createEffect(() => props.canvasBridge.setTotalNoteOcclusionsState(totalNoteOcclusions()));
   createEffect(() => props.canvasBridge.setHasCanvasContentState(hasCanvasContent()));
   createEffect(() => props.canvasBridge.setResolvedPaperBgState(resolvedPaperBg()));
+  createEffect(() => props.canvasBridge.setFitToWidthState(fitToWidth()));
 
   onMount(() => {
     const unregister = props.canvasBridge.registerHandlers({
@@ -2956,6 +3153,15 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
           next
             ? 'Nur-Stift-Modus aktiv (Stift schreibt · 1 Finger scrollt · 2 Finger zoomen)'
             : 'Touch-Zeichnen aktiv (1 Finger zeichnet · 2 Finger zoomen)'
+        );
+      },
+      toggleFitToWidth: () => {
+        const willEnable = !fitToWidth();
+        toggleFitToWidth();
+        props.store.showToast(
+          willEnable
+            ? 'Zoom: Automatisch auf Seitenbreite aktiv'
+            : 'Zoom: Seitenbreite beendet (100 %)'
         );
       },
     });
@@ -4877,7 +5083,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                   pageId={pid}
                   pageNumber={isPresenting() ? pageIndex() + 1 : idx() + 1}
                   totalPages={pages().length}
-                  cssScale={docScale()}
+                  cssScale={getScaleForPageId(pid)}
                   tool={tool()}
                   penStyle={penStyle()}
                   fountainNibAngle={fountainNibAngle()}
@@ -5335,6 +5541,24 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
         </span>
         <span class="status-spacer" />
         <div class="zoom-controls">
+          <Show when={!isInfiniteMode()}>
+            <button
+              type="button"
+              class="zoom-fit-btn"
+              classList={{ 'is-active': fitToWidth() }}
+              onClick={() => toggleFitToWidth()}
+              aria-pressed={fitToWidth()}
+              title={
+                fitToWidth()
+                  ? 'Automatisch auf Seitenbreite aktiv — zum Beenden tippen oder manuell zoomen'
+                  : 'Automatisch auf Seitenbreite zoomen'
+              }
+            >
+              <IconFitWidth size={13} />
+              <span class="zoom-fit-label">Seitenbreite</span>
+            </button>
+            <span class="zoom-controls-sep" aria-hidden="true" />
+          </Show>
           <button
             type="button"
             class="zoom-btn"
@@ -5342,10 +5566,11 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
               if (isInfiniteMode()) {
                 infiniteHandle?.zoomBy(-0.15);
               } else {
-                setZoom((z) => Math.max(MIN_ZOOM, Math.round((z - 0.15) * 100) / 100));
+                stepPagesZoom(-0.15);
               }
             }}
             title="Verkleinern"
+            aria-label="Verkleinern"
           >
             <IconZoomOut size={13} />
           </button>
@@ -5356,15 +5581,16 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
               if (isInfiniteMode()) {
                 infiniteHandle?.setZoom(1);
               } else {
-                setZoom(1);
+                resetPagesZoom();
               }
             }}
-            title="Zoom zurücksetzen (100 %)"
+            title={
+              !isInfiniteMode() && fitToWidth()
+                ? 'Seitenbreite beenden und auf 100 % zurücksetzen'
+                : 'Zoom zurücksetzen (100 %)'
+            }
           >
-            {Math.round(
-              (isInfiniteMode() ? infiniteZoom() : liveZoomPreview() ?? zoom()) * 100
-            )}
-            %
+            {Math.round(displayedZoomPercent())}%
           </button>
           <button
             type="button"
@@ -5373,10 +5599,11 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
               if (isInfiniteMode()) {
                 infiniteHandle?.zoomBy(0.15);
               } else {
-                setZoom((z) => Math.min(MAX_ZOOM, Math.round((z + 0.15) * 100) / 100));
+                stepPagesZoom(0.15);
               }
             }}
             title="Vergrößern"
+            aria-label="Vergrößern"
           >
             <IconZoomIn size={13} />
           </button>

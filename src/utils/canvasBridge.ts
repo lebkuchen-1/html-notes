@@ -19,6 +19,7 @@ export interface CanvasBridgeHandlers {
   setOcclusionDisplayMode: (mode: OcclusionDisplayMode) => void;
   selectOcclusionTool: () => void;
   toggleStylusOnly: () => void;
+  toggleFitToWidth: () => void;
 }
 
 export interface CanvasQuickBridge {
@@ -32,6 +33,8 @@ export interface CanvasQuickBridge {
   setHasCanvasContentState: (v: boolean) => void;
   resolvedPaperBg: Accessor<string>;
   setResolvedPaperBgState: (v: string) => void;
+  fitToWidth: Accessor<boolean>;
+  setFitToWidthState: (v: boolean) => void;
   registerHandlers: (handlers: CanvasBridgeHandlers) => () => void;
   getHandlers: () => CanvasBridgeHandlers | null;
 }
@@ -43,6 +46,7 @@ export function createCanvasQuickBridge(): CanvasQuickBridge {
   const [totalNoteOcclusions, setTotalNoteOcclusionsState] = createSignal(0);
   const [hasCanvasContent, setHasCanvasContentState] = createSignal(false);
   const [resolvedPaperBg, setResolvedPaperBgState] = createSignal('#ffffff');
+  const [fitToWidth, setFitToWidthState] = createSignal(false);
 
   let currentHandlers: CanvasBridgeHandlers | null = null;
 
@@ -57,6 +61,8 @@ export function createCanvasQuickBridge(): CanvasQuickBridge {
     setHasCanvasContentState,
     resolvedPaperBg,
     setResolvedPaperBgState,
+    fitToWidth,
+    setFitToWidthState,
     registerHandlers: (handlers) => {
       currentHandlers = handlers;
       return () => {

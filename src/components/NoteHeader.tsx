@@ -10,6 +10,7 @@ import {
   IconDownload,
   IconExitFullscreen,
   IconFileUp,
+  IconFitWidth,
   IconFlashcards,
   IconFolder,
   IconGrid,
@@ -663,6 +664,24 @@ export function NoteHeader(props: NoteHeaderProps) {
                           style={{ background: props.canvasBridge.resolvedPaperBg() }}
                         />
                       </button>
+
+                      <Show when={!isInfiniteMode()}>
+                        <button
+                          type="button"
+                          class="qm-item"
+                          onClick={() => props.canvasBridge.getHandlers()?.toggleFitToWidth()}
+                          aria-pressed={props.canvasBridge.fitToWidth()}
+                        >
+                          <IconFitWidth size={15} />
+                          <span class="qm-item-label">Zoom: Seitenbreite</span>
+                          <span
+                            class="qm-toggle-pill"
+                            classList={{ 'is-on': props.canvasBridge.fitToWidth() }}
+                          >
+                            {props.canvasBridge.fitToWidth() ? 'An' : 'Aus'}
+                          </span>
+                        </button>
+                      </Show>
 
                       <Show when={!isInfiniteMode() && activePage()}>
                         {(pg) => (

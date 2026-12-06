@@ -248,6 +248,14 @@ export const IconZoomOut = (p: IconProps) => (
   </svg>
 );
 
+export const IconFitWidth = (p: IconProps) => (
+  <svg {...baseProps(p.size)} class={p.class}>
+    <path d="M4 5v14M20 5v14" />
+    <path d="m10 9-3 3 3 3M14 9l3 3-3 3" />
+    <path d="M7 12h10" />
+  </svg>
+);
+
 export const IconX = (p: IconProps) => (
   <svg {...baseProps(p.size)} class={p.class}>
     <path d="M18 6 6 18M6 6l12 12" />
