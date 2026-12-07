@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js';
 import type {
+  CanvasFontFamily,
   CanvasImageItem,
   CanvasPage,
   CanvasSnapshot,
@@ -9,6 +10,7 @@ import type {
   ThemeMode,
 } from '../types';
 import {
+  cropBackgroundImageRect,
   drawCanvasImage,
   drawCanvasText,
   drawStroke,
@@ -35,6 +37,8 @@ export interface LassoLayerFilter {
   texts: boolean;
   /** Bilder (movable Canvas images) */
   images: boolean;
+  /** Hintergrund (cropped cutout from locked PDF / image background) */
+  background: boolean;
 }
 
 export const DEFAULT_LASSO_LAYERS: LassoLayerFilter = {
@@ -42,10 +46,17 @@ export const DEFAULT_LASSO_LAYERS: LassoLayerFilter = {
   highlighter: true,
   texts: true,
   images: true,
+  background: false,
 };
 
 export function isLassoLayerFilterCustom(layers: LassoLayerFilter): boolean {
-  return !(layers.strokes && layers.highlighter && layers.texts && layers.images);
+  return (
+    layers.strokes !== DEFAULT_LASSO_LAYERS.strokes ||
+    layers.highlighter !== DEFAULT_LASSO_LAYERS.highlighter ||
+    layers.texts !== DEFAULT_LASSO_LAYERS.texts ||
+    layers.images !== DEFAULT_LASSO_LAYERS.images ||
+    layers.background !== DEFAULT_LASSO_LAYERS.background
+  );
 }
 
 export function countActiveLassoLayers(layers: LassoLayerFilter): number {
@@ -53,8 +64,19 @@ export function countActiveLassoLayers(layers: LassoLayerFilter): number {
     (layers.strokes ? 1 : 0) +
     (layers.highlighter ? 1 : 0) +
     (layers.texts ? 1 : 0) +
-    (layers.images ? 1 : 0)
+    (layers.images ? 1 : 0) +
+    (layers.background ? 1 : 0)
   );
+}
+
+/** Temporary cutout from a locked PDF or image background, ready to copy, duplicate, or lift & move */
+export interface LassoBackgroundSnippet {
+  bounds: LassoBounds;
+  src: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  name: string;
+  opacity: number;
 }
 
 export interface LassoSelection {
@@ -62,6 +84,8 @@ export interface LassoSelection {
   strokeIds: string[];
   textIds: string[];
   imageIds: string[];
+  /** Optional cropped cutout from `page.backgroundImage` (PDF or background image) */
+  backgroundSnippet?: LassoBackgroundSnippet | null;
 }
 
 export interface PdfLassoSelection {
@@ -69,6 +93,12 @@ export interface PdfLassoSelection {
   spans: PdfTextSpan[];
   text: string;
   bounds: LassoBounds;
+  /** Dominant logical font size extracted from the captured PDF spans */
+  fontSize: number;
+  /** Logical wrap width matching the captured PDF text block */
+  maxWidth: number;
+  /** Raw polygon bounding box (used if user switches to background image cutout) */
+  rawPolyBounds: LassoBounds;
 }
 
 export interface LassoBounds {
@@ -81,7 +111,10 @@ export interface LassoBounds {
 export interface LassoTransform {
   dx: number;
   dy: number;
+  /** Proportional scale factor (corner handles nw/ne/sw/se) */
   scale: number;
+  /** Horizontal-only scale factor (side handles w/e; defaults to 1) */
+  scaleX?: number;
   anchorX: number;
   anchorY: number;
 }
@@ -98,6 +131,7 @@ export const IDENTITY_LASSO_TRANSFORM: LassoTransform = {
   dx: 0,
   dy: 0,
   scale: 1,
+  scaleX: 1,
   anchorX: 0,
   anchorY: 0,
 };
@@ -111,7 +145,8 @@ export function getLassoItemCount(selection: LassoSelection | null): number {
   return (
     selection.strokeIds.length +
     selection.textIds.length +
-    selection.imageIds.length
+    selection.imageIds.length +
+    (selection.backgroundSnippet ? 1 : 0)
   );
 }
 
@@ -500,7 +535,16 @@ export function selectPageItemsInLasso(
     }
   }
 
-  if (strokeIds.length === 0 && textIds.length === 0 && imageIds.length === 0) {
+  const backgroundSnippet = layers.background
+    ? createBackgroundSnippetFromBounds(page, polyBounds)
+    : null;
+
+  if (
+    strokeIds.length === 0 &&
+    textIds.length === 0 &&
+    imageIds.length === 0 &&
+    !backgroundSnippet
+  ) {
     return null;
   }
 
@@ -509,12 +553,54 @@ export function selectPageItemsInLasso(
     strokeIds,
     textIds,
     imageIds,
+    ...(backgroundSnippet ? { backgroundSnippet } : {}),
+  };
+}
+
+/** Crops a rectangular snippet from the page's locked PDF/image background matching the given bounds */
+export function createBackgroundSnippetFromBounds(
+  page: CanvasPage,
+  bounds: LassoBounds
+): LassoBackgroundSnippet | null {
+  const cropped = cropBackgroundImageRect(page, bounds);
+  if (!cropped) return null;
+  return {
+    bounds: {
+      x: cropped.x,
+      y: cropped.y,
+      width: cropped.width,
+      height: cropped.height,
+    },
+    src: cropped.src,
+    naturalWidth: cropped.naturalWidth,
+    naturalHeight: cropped.naturalHeight,
+    name: cropped.name,
+    opacity: cropped.opacity,
+  };
+}
+
+/** Crops a background snippet from a freehand lasso polygon (when page has a PDF/image background) */
+export function selectBackgroundSnippetInLasso(
+  page: CanvasPage,
+  polygon: readonly LassoPoint[]
+): LassoSelection | null {
+  if (polygon.length < 3 || !page.backgroundImage?.src) return null;
+  const polyBounds = getPolygonBounds(polygon);
+  if (!polyBounds || polyBounds.width < 14 || polyBounds.height < 14) return null;
+  const snippet = createBackgroundSnippetFromBounds(page, polyBounds);
+  if (!snippet) return null;
+  return {
+    pageId: page.id,
+    strokeIds: [],
+    textIds: [],
+    imageIds: [],
+    backgroundSnippet: snippet,
   };
 }
 
 /**
  * Extracts text spans from a text-based PDF background inside the user's lasso loop,
- * sorted into natural reading order with clean word spacing & line breaks.
+ * sorted into natural reading order with exact font size, column width & line layout.
  */
 export function selectPdfTextInLasso(
   page: CanvasPage,
@@ -607,7 +693,33 @@ export function selectPdfTextInLasso(
   const text = textLines.join('\n').trim();
   if (!text) return null;
 
+  // Compute character-weighted median font size so copied/moved text matches exact PDF size
+  const weightedSizes: { size: number; weight: number }[] = [];
+  let totalWeight = 0;
+  for (const s of matched) {
+    const w = Math.max(1, s.str.trim().length);
+    if (s.fontSize > 2) {
+      weightedSizes.push({ size: s.fontSize, weight: w });
+      totalWeight += w;
+    }
+  }
+  weightedSizes.sort((a, b) => a.size - b.size);
+  let dominantFontSize = 18;
+  if (totalWeight > 0) {
+    let acc = 0;
+    for (const entry of weightedSizes) {
+      acc += entry.weight;
+      if (acc >= totalWeight / 2) {
+        dominantFontSize = entry.size;
+        break;
+      }
+    }
+  }
+  const clampedFontSize = Math.max(10, Math.min(96, Math.round(dominantFontSize * 10) / 10));
+  const rawW = Math.max(24, maxX - minX);
+  const rawH = Math.max(18, maxY - minY);
   const pad = 4;
+
   return {
     pageId: page.id,
     spans: matched,
@@ -615,9 +727,50 @@ export function selectPdfTextInLasso(
     bounds: {
       x: minX - pad,
       y: minY - pad,
-      width: Math.max(24, maxX - minX + pad * 2),
-      height: Math.max(18, maxY - minY + pad * 2),
+      width: rawW + pad * 2,
+      height: rawH + pad * 2,
     },
+    fontSize: clampedFontSize,
+    maxWidth: Math.max(60, Math.round(rawW + 10)),
+    rawPolyBounds: polyBounds,
+  };
+}
+
+/** Converts a captured PDF text lasso selection into a faithfully formatted CanvasTextItem */
+export function pdfLassoSelectionToCanvasText(
+  pdfSel: PdfLassoSelection,
+  options?: {
+    id?: string;
+    color?: string;
+    fontFamily?: CanvasFontFamily;
+    bold?: boolean;
+  }
+): CanvasTextItem {
+  return {
+    id: options?.id ?? generateId(),
+    x: Math.round((pdfSel.bounds.x + 4) * 10) / 10,
+    y: Math.round((pdfSel.bounds.y + 4) * 10) / 10,
+    text: pdfSel.text,
+    color: options?.color ?? 'auto',
+    fontSize: pdfSel.fontSize,
+    fontFamily: options?.fontFamily ?? 'sans',
+    bold: options?.bold ?? false,
+    maxWidth: pdfSel.maxWidth,
+  };
+}
+
+/** Builds a LassoClipboardData entry from a captured PDF text block (preserving form, size & width) */
+export function extractPdfLassoClipboard(
+  pdfSel: PdfLassoSelection,
+  options?: { color?: string; fontFamily?: CanvasFontFamily; bold?: boolean }
+): LassoClipboardData {
+  const item = pdfLassoSelectionToCanvasText(pdfSel, options);
+  return {
+    strokes: [],
+    texts: [item],
+    images: [],
+    bounds: { ...pdfSel.bounds },
+    sourcePageId: pdfSel.pageId,
   };
 }
 
@@ -771,6 +924,11 @@ export function computeLassoSelectionBounds(
     include(img.x, img.y, img.x + img.width, img.y + img.height);
   }
 
+  if (selection.backgroundSnippet) {
+    const b = selection.backgroundSnippet.bounds;
+    include(b.x, b.y, b.x + b.width, b.y + b.height);
+  }
+
   if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
 
   const pad = 6;
@@ -784,13 +942,22 @@ export function computeLassoSelectionBounds(
   };
 }
 
+function getEffectiveScaleX(t: LassoTransform): number {
+  return t.scaleX !== undefined ? t.scaleX : t.scale;
+}
+
+export function isWidthOnlyTransform(t: LassoTransform): boolean {
+  return t.scaleX !== undefined && Math.abs(t.scale - 1) < 0.0005 && Math.abs(t.scaleX - 1) > 0.0005;
+}
+
 export function transformPoint(
   x: number,
   y: number,
   t: LassoTransform
 ): { x: number; y: number } {
+  const sx = getEffectiveScaleX(t);
   return {
-    x: t.anchorX + (x - t.anchorX) * t.scale + t.dx,
+    x: t.anchorX + (x - t.anchorX) * sx + t.dx,
     y: t.anchorY + (y - t.anchorY) * t.scale + t.dy,
   };
 }
@@ -799,27 +966,148 @@ export function transformBounds(
   bounds: LassoBounds,
   t: LassoTransform
 ): LassoBounds {
+  const sx = getEffectiveScaleX(t);
   const tl = transformPoint(bounds.x, bounds.y, t);
   return {
     x: tl.x,
     y: tl.y,
-    width: Math.max(16, bounds.width * t.scale),
+    width: Math.max(24, bounds.width * sx),
     height: Math.max(16, bounds.height * t.scale),
+  };
+}
+
+/** Transforms a single CanvasTextItem cleanly (proportional fontSize on corner resize, live maxWidth reflow on side resize) */
+export function transformCanvasTextItem(
+  item: CanvasTextItem,
+  transform: LassoTransform,
+  ctx: CanvasRenderingContext2D | null
+): CanvasTextItem {
+  const sx = getEffectiveScaleX(transform);
+  const widthOnly = isWidthOnlyTransform(transform);
+  const nextPos = transformPoint(item.x, item.y, transform);
+
+  if (widthOnly) {
+    const baseW = item.maxWidth ?? getTextItemBounds(item, ctx).width;
+    const nextMaxWidth = Math.max(60, Math.round(baseW * sx));
+    return {
+      ...item,
+      x: Math.round(nextPos.x * 10) / 10,
+      y: Math.round(nextPos.y * 10) / 10,
+      maxWidth: nextMaxWidth,
+    };
+  }
+
+  const nextFontSize = Math.max(
+    8,
+    Math.min(180, Math.round(item.fontSize * transform.scale * 10) / 10)
+  );
+  const nextMaxWidth =
+    item.maxWidth !== undefined
+      ? Math.max(60, Math.round(item.maxWidth * sx))
+      : undefined;
+  return {
+    ...item,
+    x: Math.round(nextPos.x * 10) / 10,
+    y: Math.round(nextPos.y * 10) / 10,
+    fontSize: nextFontSize,
+    ...(nextMaxWidth !== undefined ? { maxWidth: nextMaxWidth } : {}),
+  };
+}
+
+/** Computes live transformed bounds (including dynamic vertical reflow height when resizing text width) */
+export function computeDisplayedLassoBounds(
+  page: CanvasPage,
+  selection: LassoSelection,
+  baseBounds: LassoBounds,
+  transform: LassoTransform | null,
+  ctx: CanvasRenderingContext2D | null
+): LassoBounds {
+  if (!transform) return baseBounds;
+  if (
+    isWidthOnlyTransform(transform) &&
+    selection.textIds.length > 0 &&
+    selection.strokeIds.length === 0 &&
+    selection.imageIds.length === 0 &&
+    !selection.backgroundSnippet
+  ) {
+    const textSet = new Set(selection.textIds);
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const item of page.texts) {
+      if (!textSet.has(item.id)) continue;
+      const transformed = transformCanvasTextItem(item, transform, ctx);
+      const b = getTextItemBounds(transformed, ctx);
+      const boxW = transformed.maxWidth ? Math.max(b.width, transformed.maxWidth) : b.width;
+      if (b.x - 4 < minX) minX = b.x - 4;
+      if (b.y - 3 < minY) minY = b.y - 3;
+      if (b.x + boxW + 4 > maxX) maxX = b.x + boxW + 4;
+      if (b.y + b.height + 3 > maxY) maxY = b.y + b.height + 3;
+    }
+    if (Number.isFinite(minX) && Number.isFinite(minY)) {
+      const pad = 6;
+      return {
+        x: minX - pad,
+        y: minY - pad,
+        width: Math.max(36, maxX - minX + pad * 2),
+        height: Math.max(24, maxY - minY + pad * 2),
+      };
+    }
+  }
+  return transformBounds(baseBounds, transform);
+}
+
+function snippetToImageItem(
+  snippet: LassoBackgroundSnippet,
+  id: string,
+  transform?: LassoTransform
+): CanvasImageItem {
+  if (!transform) {
+    return {
+      id,
+      src: snippet.src,
+      name: snippet.name,
+      x: Math.round(snippet.bounds.x),
+      y: Math.round(snippet.bounds.y),
+      width: Math.max(24, Math.round(snippet.bounds.width)),
+      height: Math.max(24, Math.round(snippet.bounds.height)),
+      naturalWidth: snippet.naturalWidth,
+      naturalHeight: snippet.naturalHeight,
+      opacity: snippet.opacity,
+    };
+  }
+  const sx = getEffectiveScaleX(transform);
+  const nextPos = transformPoint(snippet.bounds.x, snippet.bounds.y, transform);
+  return {
+    id,
+    src: snippet.src,
+    name: snippet.name,
+    x: Math.round(nextPos.x),
+    y: Math.round(nextPos.y),
+    width: Math.max(24, Math.round(snippet.bounds.width * sx)),
+    height: Math.max(24, Math.round(snippet.bounds.height * transform.scale)),
+    naturalWidth: snippet.naturalWidth,
+    naturalHeight: snippet.naturalHeight,
+    opacity: snippet.opacity,
   };
 }
 
 export function applyTransformToPageSnapshot(
   page: CanvasPage,
   selection: LassoSelection,
-  transform: LassoTransform
-): CanvasSnapshot {
+  transform: LassoTransform,
+  ctx: CanvasRenderingContext2D | null = null
+): { snapshot: CanvasSnapshot; nextSelection: LassoSelection } {
   const strokeSet = new Set(selection.strokeIds);
   const textSet = new Set(selection.textIds);
   const imageSet = new Set(selection.imageIds);
+  const sx = getEffectiveScaleX(transform);
 
   const strokes: Stroke[] = page.strokes.map((s) => {
     if (!strokeSet.has(s.id)) return s;
-    const nextWidth = Math.max(0.8, Math.min(120, Math.round(s.width * transform.scale * 100) / 100));
+    const widthScale = isWidthOnlyTransform(transform) ? 1 : transform.scale;
+    const nextWidth = Math.max(0.8, Math.min(120, Math.round(s.width * widthScale * 100) / 100));
     return {
       ...s,
       width: nextWidth,
@@ -837,22 +1125,7 @@ export function applyTransformToPageSnapshot(
 
   const texts: CanvasTextItem[] = page.texts.map((item) => {
     if (!textSet.has(item.id)) return item;
-    const nextPos = transformPoint(item.x, item.y, transform);
-    const nextFontSize = Math.max(
-      8,
-      Math.min(180, Math.round(item.fontSize * transform.scale * 10) / 10)
-    );
-    const nextMaxWidth =
-      item.maxWidth !== undefined
-        ? Math.max(80, Math.round(item.maxWidth * transform.scale))
-        : undefined;
-    return {
-      ...item,
-      x: Math.round(nextPos.x * 10) / 10,
-      y: Math.round(nextPos.y * 10) / 10,
-      fontSize: nextFontSize,
-      ...(nextMaxWidth !== undefined ? { maxWidth: nextMaxWidth } : {}),
-    };
+    return transformCanvasTextItem(item, transform, ctx);
   });
 
   const images: CanvasImageItem[] = page.images.map((img) => {
@@ -862,12 +1135,65 @@ export function applyTransformToPageSnapshot(
       ...img,
       x: Math.round(nextPos.x),
       y: Math.round(nextPos.y),
-      width: Math.max(24, Math.round(img.width * transform.scale)),
+      width: Math.max(24, Math.round(img.width * sx)),
       height: Math.max(24, Math.round(img.height * transform.scale)),
     };
   });
 
-  return { strokes, texts, images };
+  let nextImageIds = selection.imageIds;
+  if (selection.backgroundSnippet) {
+    const liftedId = generateId();
+    const liftedImg = snippetToImageItem(selection.backgroundSnippet, liftedId, transform);
+    images.push(liftedImg);
+    nextImageIds = [...selection.imageIds, liftedId];
+  }
+
+  return {
+    snapshot: { strokes, texts, images },
+    nextSelection: {
+      pageId: selection.pageId,
+      strokeIds: selection.strokeIds,
+      textIds: selection.textIds,
+      imageIds: nextImageIds,
+    },
+  };
+}
+
+export function updateLassoTextsStyle(
+  page: CanvasPage,
+  selection: LassoSelection,
+  patch: {
+    fontSizeDelta?: number;
+    fontSize?: number;
+    fontFamily?: CanvasFontFamily;
+    bold?: boolean;
+    clearMaxWidth?: boolean;
+  }
+): CanvasSnapshot {
+  const textSet = new Set(selection.textIds);
+  return {
+    strokes: page.strokes,
+    texts: page.texts.map((t) => {
+      if (!textSet.has(t.id)) return t;
+      const nextFontSize =
+        patch.fontSize !== undefined
+          ? Math.max(10, Math.min(140, Math.round(patch.fontSize)))
+          : patch.fontSizeDelta !== undefined
+            ? Math.max(10, Math.min(140, Math.round(t.fontSize + patch.fontSizeDelta)))
+            : t.fontSize;
+      const next: CanvasTextItem = {
+        ...t,
+        fontSize: nextFontSize,
+        fontFamily: patch.fontFamily ?? t.fontFamily,
+        bold: patch.bold !== undefined ? patch.bold : t.bold,
+      };
+      if (patch.clearMaxWidth) {
+        delete next.maxWidth;
+      }
+      return next;
+    }),
+    images: page.images,
+  };
 }
 
 export function recolorLassoSelection(
@@ -947,6 +1273,16 @@ export function duplicateLassoSelection(
 
   const newImages: CanvasImageItem[] = [];
   const newImageIds: string[] = [];
+  if (selection.backgroundSnippet) {
+    const id = generateId();
+    newImageIds.push(id);
+    const base = snippetToImageItem(selection.backgroundSnippet, id);
+    newImages.push({
+      ...base,
+      x: Math.round(base.x + offset.dx),
+      y: Math.round(base.y + offset.dy),
+    });
+  }
   for (const img of page.images) {
     if (!imageSet.has(img.id)) continue;
     const id = generateId();
@@ -986,6 +1322,16 @@ export function extractLassoClipboard(
   const textSet = new Set(selection.textIds);
   const imageSet = new Set(selection.imageIds);
 
+  const copiedImages: CanvasImageItem[] = [];
+  if (selection.backgroundSnippet) {
+    copiedImages.push(snippetToImageItem(selection.backgroundSnippet, generateId()));
+  }
+  for (const img of page.images) {
+    if (imageSet.has(img.id)) {
+      copiedImages.push({ ...img });
+    }
+  }
+
   return {
     strokes: page.strokes
       .filter((s) => strokeSet.has(s.id))
@@ -996,9 +1342,7 @@ export function extractLassoClipboard(
     texts: page.texts
       .filter((t) => textSet.has(t.id))
       .map((t) => ({ ...t })),
-    images: page.images
-      .filter((img) => imageSet.has(img.id))
-      .map((img) => ({ ...img })),
+    images: copiedImages,
     bounds,
     sourcePageId: page.id,
   };
@@ -1155,37 +1499,75 @@ export function renderSelectedItemsPreview(
   const strokeSet = new Set(selection.strokeIds);
   const textSet = new Set(selection.textIds);
   const imageSet = new Set(selection.imageIds);
+  const sx = getEffectiveScaleX(transform);
+  const widthOnly = isWidthOnlyTransform(transform);
 
-  ctx.save();
-  ctx.translate(transform.anchorX + transform.dx, transform.anchorY + transform.dy);
-  ctx.scale(transform.scale, transform.scale);
-  ctx.translate(-transform.anchorX, -transform.anchorY);
+  // 1. Background snippet + Selected images + strokes (canvas transform)
+  const hasNonText =
+    Boolean(selection.backgroundSnippet) ||
+    selection.imageIds.length > 0 ||
+    selection.strokeIds.length > 0;
 
-  // 1. Selected images
-  for (const img of page.images) {
-    if (!imageSet.has(img.id)) continue;
-    drawCanvasImage(ctx, img);
+  if (hasNonText) {
+    ctx.save();
+    ctx.translate(transform.anchorX + transform.dx, transform.anchorY + transform.dy);
+    ctx.scale(sx, transform.scale);
+    ctx.translate(-transform.anchorX, -transform.anchorY);
+
+    if (selection.backgroundSnippet) {
+      drawCanvasImage(ctx, snippetToImageItem(selection.backgroundSnippet, 'bg-preview'));
+    }
+
+    for (const img of page.images) {
+      if (!imageSet.has(img.id)) continue;
+      drawCanvasImage(ctx, img);
+    }
+
+    for (const stroke of page.strokes) {
+      if (stroke.tool === 'highlighter' && strokeSet.has(stroke.id)) {
+        drawStroke(ctx, stroke, page.paperConfig, theme);
+      }
+    }
+
+    for (const stroke of page.strokes) {
+      if (stroke.tool !== 'highlighter' && strokeSet.has(stroke.id)) {
+        drawStroke(ctx, stroke, page.paperConfig, theme);
+      }
+    }
+
+    ctx.restore();
   }
 
-  // 2. Selected highlighters
-  for (const stroke of page.strokes) {
-    if (stroke.tool === 'highlighter' && strokeSet.has(stroke.id)) {
-      drawStroke(ctx, stroke, page.paperConfig, theme);
+  // 2. Selected texts (live reflowed maxWidth when width-resizing so letters never stretch!)
+  if (selection.textIds.length > 0) {
+    if (widthOnly) {
+      for (const textItem of page.texts) {
+        if (!textSet.has(textItem.id)) continue;
+        const reflowed = transformCanvasTextItem(textItem, transform, ctx);
+        drawCanvasText(ctx, reflowed, page.paperConfig, theme, false);
+      }
+    } else {
+      ctx.save();
+      ctx.translate(transform.anchorX + transform.dx, transform.anchorY + transform.dy);
+      ctx.scale(transform.scale, transform.scale);
+      ctx.translate(-transform.anchorX, -transform.anchorY);
+      for (const textItem of page.texts) {
+        if (!textSet.has(textItem.id)) continue;
+        drawCanvasText(ctx, textItem, page.paperConfig, theme, false);
+      }
+      ctx.restore();
     }
   }
+}
 
-  // 3. Selected pen & shapes
-  for (const stroke of page.strokes) {
-    if (stroke.tool !== 'highlighter' && strokeSet.has(stroke.id)) {
-      drawStroke(ctx, stroke, page.paperConfig, theme);
-    }
-  }
-
-  // 4. Selected texts
-  for (const textItem of page.texts) {
-    if (!textSet.has(textItem.id)) continue;
-    drawCanvasText(ctx, textItem, page.paperConfig, theme, false);
-  }
-
-  ctx.restore();
+/** Draws a captured PDF text block being dragged or resized live at 120Hz (lifted as a faithful CanvasTextItem) */
+export function renderPdfLassoTextPreview(
+  ctx: CanvasRenderingContext2D,
+  page: CanvasPage,
+  baseTextItem: CanvasTextItem,
+  transform: LassoTransform,
+  theme: ThemeMode
+) {
+  const transformed = transformCanvasTextItem(baseTextItem, transform, ctx);
+  drawCanvasText(ctx, transformed, page.paperConfig, theme, false);
 }

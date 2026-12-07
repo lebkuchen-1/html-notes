@@ -52,18 +52,22 @@ import {
 } from '../utils/imageImport';
 import {
   countActiveLassoLayers,
+  createBackgroundSnippetFromBounds,
   DEFAULT_LASSO_LAYERS,
   deleteLassoSelection,
   duplicateLassoSelection,
   extractLassoClipboard,
+  extractPdfLassoClipboard,
   extractSelectedPlainText,
   formatLassoCountLabel,
   getLassoClipboard,
   getLassoItemCount,
   isLassoLayerFilterCustom,
   pasteLassoClipboard,
+  pdfLassoSelectionToCanvasText,
   recolorLassoSelection,
   setLassoClipboard,
+  updateLassoTextsStyle,
   type LassoLayerFilter,
   type LassoSelection,
   type PdfLassoSelection,
@@ -347,6 +351,7 @@ function loadStoredLassoLayers(): LassoLayerFilter {
       highlighter: typeof parsed.highlighter === 'boolean' ? parsed.highlighter : true,
       texts: typeof parsed.texts === 'boolean' ? parsed.texts : true,
       images: typeof parsed.images === 'boolean' ? parsed.images : true,
+      background: typeof parsed.background === 'boolean' ? parsed.background : false,
     };
     return countActiveLassoLayers(next) > 0 ? next : { ...DEFAULT_LASSO_LAYERS };
   } catch {
@@ -2523,7 +2528,29 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     if (plainText) {
       void copyPlainTextToClipboard(plainText);
     }
-    props.store.showToast(`${formatLassoCountLabel(getLassoItemCount(ctx.sel))} kopiert`);
+    const isOnlyBg =
+      Boolean(ctx.sel.backgroundSnippet) &&
+      ctx.sel.strokeIds.length === 0 &&
+      ctx.sel.textIds.length === 0 &&
+      ctx.sel.imageIds.length === 0;
+    props.store.showToast(
+      isOnlyBg
+        ? 'Hintergrund-Ausschnitt kopiert — per Einfügen / Strg+V platzierbar'
+        : `${formatLassoCountLabel(getLassoItemCount(ctx.sel))} kopiert`
+    );
+  };
+
+  const handleStyleLassoTexts = (patch: {
+    fontSizeDelta?: number;
+    fontFamily?: CanvasFontFamily;
+    bold?: boolean;
+  }) => {
+    const ctx = getLassoTargetPage();
+    if (!ctx || ctx.sel.textIds.length === 0) return;
+    const nextSnapshot = updateLassoTextsStyle(ctx.page, ctx.sel, patch);
+    props.store.commitCanvasSnapshot(nextSnapshot, undefined, ctx.page.id);
+    if (patch.fontFamily !== undefined) setTextFontFamily(patch.fontFamily);
+    if (patch.bold !== undefined) setTextBold(patch.bold);
   };
 
   const handleLassoCut = () => {
@@ -2547,31 +2574,70 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   const handleCopyPdfLassoText = () => {
     const pdfSel = pdfLassoSelection();
     if (!pdfSel) return;
-    void copyPlainTextToClipboard(pdfSel.text).then((ok) => {
-      if (ok) {
-        props.store.showToast('PDF-Text kopiert');
-      }
+    // Also place a faithfully sized/wrapped CanvasTextItem in lassoClipboard so Strg+V / Einfügen preserves form, size & width!
+    setLassoClipboard(extractPdfLassoClipboard(pdfSel, { color: 'auto' }));
+    void copyPlainTextToClipboard(pdfSel.text);
+    props.store.showToast('PDF-Text kopiert (Format & Zwischenablage)');
+  };
+
+  const handleDuplicatePdfLassoAsText = () => {
+    const pdfSel = pdfLassoSelection();
+    const targetPage = pdfSel ? pages().find((p) => p.id === pdfSel.pageId) : undefined;
+    if (!pdfSel || !targetPage) return;
+    const base = pdfLassoSelectionToCanvasText(pdfSel, { color: 'auto' });
+    const lifted: CanvasTextItem = {
+      ...base,
+      x: Math.round((base.x + 24) * 10) / 10,
+      y: Math.round((base.y + 24) * 10) / 10,
+    };
+    setPdfLassoSelection(null);
+    props.store.commitCanvasSnapshot(
+      {
+        strokes: targetPage.strokes,
+        texts: [...targetPage.texts, lifted],
+        images: targetPage.images,
+      },
+      undefined,
+      targetPage.id
+    );
+    setLassoSelection({
+      pageId: targetPage.id,
+      strokeIds: [],
+      textIds: [lifted.id],
+      imageIds: [],
     });
+    props.store.showToast('PDF-Text als Kopie dupliziert');
   };
 
   const handleInsertPdfLassoAsText = () => {
     const pdfSel = pdfLassoSelection();
     const targetPage = pdfSel ? pages().find((p) => p.id === pdfSel.pageId) : undefined;
     if (!pdfSel || !targetPage) return;
-    const item: CanvasTextItem = {
-      id: generateId(),
-      x: Math.max(12, Math.round(pdfSel.bounds.x)),
-      y: Math.max(12, Math.round(pdfSel.bounds.y)),
-      text: pdfSel.text,
-      color: penColor(),
-      fontSize: textFontSize(),
-      fontFamily: textFontFamily(),
-      bold: textBold(),
-      maxWidth: Math.max(200, Math.round(pdfSel.bounds.width + 24)),
-    };
+    const item = pdfLassoSelectionToCanvasText(pdfSel, { color: 'auto' });
     setPdfLassoSelection(null);
     setEditingText({ pageId: targetPage.id, item });
-    props.store.showToast('PDF-Text als Textfeld eingefügt');
+    props.store.showToast('PDF-Text als Textfeld geöffnet');
+  };
+
+  const handleSwitchPdfLassoToBackground = () => {
+    const pdfSel = pdfLassoSelection();
+    const targetPage = pdfSel ? pages().find((p) => p.id === pdfSel.pageId) : undefined;
+    if (!pdfSel || !targetPage) return;
+    const snippet =
+      createBackgroundSnippetFromBounds(targetPage, pdfSel.rawPolyBounds) ??
+      createBackgroundSnippetFromBounds(targetPage, pdfSel.bounds);
+    if (!snippet) {
+      props.store.showToast('Hintergrund-Ausschnitt konnte nicht erstellt werden');
+      return;
+    }
+    setPdfLassoSelection(null);
+    setLassoSelection({
+      pageId: targetPage.id,
+      strokeIds: [],
+      textIds: [],
+      imageIds: [],
+      backgroundSnippet: snippet,
+    });
   };
 
   const handleLassoPaste = () => {
@@ -2757,10 +2823,17 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
             handleLassoDuplicate();
             return;
           }
-        } else if (pdfLassoSelection() && key === 'c') {
-          e.preventDefault();
-          handleCopyPdfLassoText();
-          return;
+        } else if (pdfLassoSelection()) {
+          if (key === 'c') {
+            e.preventDefault();
+            handleCopyPdfLassoText();
+            return;
+          }
+          if (key === 'd') {
+            e.preventDefault();
+            handleDuplicatePdfLassoAsText();
+            return;
+          }
         }
       }
     };
@@ -3157,6 +3230,10 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       : tool() === 'laser'
         ? laserPalette()
         : penPalette()
+  );
+
+  const hasAnyBackgroundOnNote = createMemo(() =>
+    pages().some((p) => Boolean(p.backgroundImage?.src))
   );
 
   const hasCanvasContent = createMemo(
@@ -3738,10 +3815,25 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                       <span class="toggle-slider" />
                     </span>
                   </label>
+
+                  <label class="shape-toggle-row">
+                    <span class="shape-toggle-text">
+                      <span class="shape-toggle-label">Hintergrund</span>
+                      <span class="shape-toggle-sub">PDF- &amp; Bild-Ausschnitt mitkopieren</span>
+                    </span>
+                    <span class="toggle-switch">
+                      <input
+                        type="checkbox"
+                        checked={lassoLayers().background}
+                        onChange={() => toggleLassoLayer('background')}
+                      />
+                      <span class="toggle-slider" />
+                    </span>
+                  </label>
                 </div>
 
                 <div class="pen-ballpoint-hint">
-                  Tippe ein Textfeld oder Bild zum Bearbeiten an oder kreise PDF-Text zum Kopieren ein.
+                  Ziehen verschiebt &amp; kopiert Text oder PDF-Ausschnitte direkt · Seitengriffe ändern die Textbreite.
                 </div>
               </div>
             </Show>
@@ -4361,6 +4453,17 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
             >
               Bilder
             </button>
+            <Show when={hasAnyBackgroundOnNote() || lassoLayers().background}>
+              <button
+                type="button"
+                class="lasso-layer-chip"
+                classList={{ 'is-active': lassoLayers().background }}
+                onClick={() => toggleLassoLayer('background')}
+                title="PDF- & Bild-Hintergrund als Ausschnitt mitkopieren"
+              >
+                Hintergrund
+              </button>
+            </Show>
             <Show when={getLassoClipboard()}>
               <button
                 type="button"
@@ -5315,7 +5418,10 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                 onSetLassoSelection={setLassoSelection}
                 onSetPdfLassoSelection={setPdfLassoSelection}
                 onCopyPdfLassoText={handleCopyPdfLassoText}
+                onDuplicatePdfLassoAsText={handleDuplicatePdfLassoAsText}
                 onInsertPdfLassoAsText={handleInsertPdfLassoAsText}
+                onSwitchPdfLassoToBackground={handleSwitchPdfLassoToBackground}
+                onStyleLassoTexts={handleStyleLassoTexts}
                 onCopyLasso={handleLassoCopy}
                 onCutLasso={handleLassoCut}
                 onDuplicateLasso={handleLassoDuplicate}
@@ -5447,7 +5553,10 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                   onSetLassoSelection={setLassoSelection}
                   onSetPdfLassoSelection={setPdfLassoSelection}
                   onCopyPdfLassoText={handleCopyPdfLassoText}
+                  onDuplicatePdfLassoAsText={handleDuplicatePdfLassoAsText}
                   onInsertPdfLassoAsText={handleInsertPdfLassoAsText}
+                  onSwitchPdfLassoToBackground={handleSwitchPdfLassoToBackground}
+                  onStyleLassoTexts={handleStyleLassoTexts}
                   onCopyLasso={handleLassoCopy}
                   onCutLasso={handleLassoCut}
                   onDuplicateLasso={handleLassoDuplicate}

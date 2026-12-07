@@ -13413,3 +13413,69 @@ body.is-sidebar-dragging * {
     display: none;
   }
 }
+
+
+/* ==================== LASSO WIDTH HANDLES, TEXT STYLE POPOVER & BACKGROUND SNIPPET ==================== */
+
+.canvas-pdf-lasso-selection {
+  cursor: move;
+  touch-action: none;
+}
+
+.canvas-pdf-lasso-selection.is-transforming {
+  border-style: solid;
+  background: rgba(79, 70, 229, 0.04);
+}
+
+.canvas-pdf-lasso-selection .resize-handle::after {
+  content: '';
+  position: absolute;
+  inset: -9px;
+}
+
+.canvas-lasso-selection .resize-handle.is-edge-w,
+.canvas-lasso-selection .resize-handle.is-edge-e,
+.canvas-pdf-lasso-selection .resize-handle.is-edge-w,
+.canvas-pdf-lasso-selection .resize-handle.is-edge-e {
+  top: 50%;
+  width: 7px;
+  height: 22px;
+  margin-top: -11px;
+  border-radius: 99px;
+  cursor: ew-resize;
+}
+
+.canvas-lasso-selection .resize-handle.is-edge-w,
+.canvas-pdf-lasso-selection .resize-handle.is-edge-w {
+  left: -4px;
+}
+
+.canvas-lasso-selection .resize-handle.is-edge-e,
+.canvas-pdf-lasso-selection .resize-handle.is-edge-e {
+  right: -4px;
+}
+
+.ctb-btn.ctb-style-trigger {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.lasso-text-style-popover {
+  gap: 4px;
+  padding: 4px 6px;
+}
+
+.lasso-font-size-val {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  min-width: 30px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.canvas-lasso-selection.is-bg-snippet {
+  border-color: var(--accent);
+  background: rgba(79, 70, 229, 0.07);
+}

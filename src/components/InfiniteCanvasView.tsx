@@ -46,15 +46,21 @@ import {
 import { extractImageFilesFromTransfer } from '../utils/imageImport';
 import {
   applyTransformToPageSnapshot,
+  computeDisplayedLassoBounds,
   computeLassoSelectionBounds,
   drawLassoPath,
   getLassoItemCount,
   IDENTITY_LASSO_TRANSFORM,
+  isWidthOnlyTransform,
+  pdfLassoSelectionToCanvasText,
+  renderPdfLassoTextPreview,
   renderSelectedItemsPreview,
+  selectBackgroundSnippetInLasso,
   selectPageItemAtPoint,
   selectPageItemsInLasso,
   selectPdfTextInLasso,
   transformBounds,
+  transformCanvasTextItem,
   type LassoBounds,
   type LassoLayerFilter,
   type LassoPoint,
@@ -208,7 +214,14 @@ interface InfiniteCanvasViewProps {
   onSetLassoSelection: (next: LassoSelection | null) => void;
   onSetPdfLassoSelection: (next: PdfLassoSelection | null) => void;
   onCopyPdfLassoText: () => void;
+  onDuplicatePdfLassoAsText: () => void;
   onInsertPdfLassoAsText: () => void;
+  onSwitchPdfLassoToBackground: () => void;
+  onStyleLassoTexts: (patch: {
+    fontSizeDelta?: number;
+    fontFamily?: CanvasFontFamily;
+    bold?: boolean;
+  }) => void;
   onCopyLasso: () => void;
   onCutLasso: () => void;
   onDuplicateLasso: () => void;
@@ -244,6 +257,8 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
   const [isDragOver, setIsDragOver] = createSignal(false);
   const [lassoTransform, setLassoTransform] = createSignal<LassoTransform | null>(null);
   const isLassoTransforming = createMemo(() => lassoTransform() !== null);
+  const [pdfLassoTransform, setPdfLassoTransform] = createSignal<LassoTransform | null>(null);
+  const isPdfLassoTransforming = createMemo(() => pdfLassoTransform() !== null);
 
   let containerRef: HTMLDivElement | undefined;
   let baseCanvasRef: HTMLCanvasElement | undefined;
@@ -293,6 +308,15 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
     startClientY: number;
     origBounds: LassoBounds;
     selection: LassoSelection;
+    changed: boolean;
+  } | null = null;
+  let pdfLassoTransformState: {
+    mode: 'move' | LassoResizeCorner;
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    origBounds: LassoBounds;
+    baseText: CanvasTextItem;
     changed: boolean;
   } | null = null;
 
@@ -364,8 +388,22 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
     const strokeIds = sel.strokeIds.filter((id) => p.strokes.some((s) => s.id === id));
     const textIds = sel.textIds.filter((id) => p.texts.some((t) => t.id === id));
     const imageIds = sel.imageIds.filter((id) => p.images.some((img) => img.id === id));
-    if (strokeIds.length === 0 && textIds.length === 0 && imageIds.length === 0) return null;
-    return { pageId: sel.pageId, strokeIds, textIds, imageIds };
+    const backgroundSnippet = sel.backgroundSnippet ?? null;
+    if (
+      strokeIds.length === 0 &&
+      textIds.length === 0 &&
+      imageIds.length === 0 &&
+      !backgroundSnippet
+    ) {
+      return null;
+    }
+    return {
+      pageId: sel.pageId,
+      strokeIds,
+      textIds,
+      imageIds,
+      ...(backgroundSnippet ? { backgroundSnippet } : {}),
+    };
   });
 
   const localPdfLassoSelection = createMemo<PdfLassoSelection | null>(() => {
@@ -389,9 +427,33 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
 
   const displayedLassoBounds = createMemo<LassoBounds | null>(() => {
     const b = localLassoBounds();
-    if (!b) return null;
+    const sel = localLassoSelection();
+    const p = page();
+    if (!b || !sel || !p) return null;
     const t = lassoTransform();
-    return t ? transformBounds(b, t) : b;
+    const ctx = baseCanvasRef?.getContext('2d') ?? null;
+    return computeDisplayedLassoBounds(p, sel, b, t, ctx);
+  });
+
+  const displayedPdfLassoBounds = createMemo<LassoBounds | null>(() => {
+    const pdfSel = localPdfLassoSelection();
+    if (!pdfSel) return null;
+    const t = pdfLassoTransform();
+    if (!t) return pdfSel.bounds;
+    if (isWidthOnlyTransform(t) && pdfLassoTransformState) {
+      const ctx = baseCanvasRef?.getContext('2d') ?? null;
+      const previewItem = transformCanvasTextItem(pdfLassoTransformState.baseText, t, ctx);
+      const estW = previewItem.maxWidth ?? pdfSel.bounds.width;
+      const lines = Math.max(1, previewItem.text.split('\n').length);
+      const estH = Math.max(24, lines * previewItem.fontSize * 1.35 + 12);
+      return {
+        x: previewItem.x - 4,
+        y: previewItem.y - 4,
+        width: Math.max(36, estW + 12),
+        height: Math.max(estH, transformBounds(pdfSel.bounds, t).height),
+      };
+    }
+    return transformBounds(pdfSel.bounds, t);
   });
 
   const resolvedPaperBg = createMemo(() => {
@@ -649,6 +711,22 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
       ctx.scale(totalScale, totalScale);
       ctx.translate(-cam.x, -cam.y);
       renderSelectedItemsPreview(ctx, p, activeLassoSel, activeLassoT, props.store.theme());
+      ctx.restore();
+      return;
+    }
+
+    const activePdfT = pdfLassoTransform();
+    if (activePdfT && pdfLassoTransformState) {
+      ctx.save();
+      ctx.scale(totalScale, totalScale);
+      ctx.translate(-cam.x, -cam.y);
+      renderPdfLassoTextPreview(
+        ctx,
+        p,
+        pdfLassoTransformState.baseText,
+        activePdfT,
+        props.store.theme()
+      );
       ctx.restore();
       return;
     }
@@ -1138,13 +1216,19 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
           if (selected) {
             props.onSetLassoSelection(selected);
             props.onSetPdfLassoSelection(null);
-          } else if (props.lassoLayers.texts) {
-            const pdfSel = selectPdfTextInLasso(p, pts);
-            props.onSetLassoSelection(null);
-            props.onSetPdfLassoSelection(pdfSel);
           } else {
-            props.onSetLassoSelection(null);
-            props.onSetPdfLassoSelection(null);
+            const pdfSel = props.lassoLayers.texts ? selectPdfTextInLasso(p, pts) : null;
+            if (pdfSel) {
+              props.onSetLassoSelection(null);
+              props.onSetPdfLassoSelection(pdfSel);
+            } else if (p.backgroundImage?.src) {
+              const bgOnly = selectBackgroundSnippetInLasso(p, pts);
+              props.onSetLassoSelection(bgOnly);
+              props.onSetPdfLassoSelection(null);
+            } else {
+              props.onSetLassoSelection(null);
+              props.onSetPdfLassoSelection(null);
+            }
           }
         }
       }
@@ -2623,30 +2707,38 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
     scheduleLiveRender();
   };
 
-  const moveLassoTransform = (e: PointerEvent) => {
-    if (!lassoTransformState || e.pointerId !== lassoTransformState.pointerId) return;
-    e.preventDefault();
-    const scale = Math.max(0.2, camera().zoom);
-    const dx = (e.clientX - lassoTransformState.startClientX) / scale;
-    const dy = (e.clientY - lassoTransformState.startClientY) / scale;
-
-    if (!lassoTransformState.changed && Math.hypot(dx, dy) < 1.2 / scale) return;
-    lassoTransformState.changed = true;
-
-    const orig = lassoTransformState.origBounds;
-    if (lassoTransformState.mode === 'move') {
-      setLassoTransform({
+  const computeLassoTransformForMode = (
+    mode: 'move' | LassoResizeCorner,
+    orig: LassoBounds,
+    dx: number,
+    dy: number
+  ): LassoTransform => {
+    if (mode === 'move') {
+      return {
         dx,
         dy,
         scale: 1,
         anchorX: orig.x,
         anchorY: orig.y,
-      });
-      scheduleLiveRender();
-      return;
+      };
     }
 
-    const mode = lassoTransformState.mode;
+    if (mode === 'w' || mode === 'e') {
+      const anchorX = mode === 'w' ? orig.x + orig.width : orig.x;
+      const rawW = mode === 'e' ? orig.width + dx : orig.width - dx;
+      const minW = Math.min(orig.width, 60);
+      const clampedW = Math.max(minW, Math.min(Math.max(orig.width * 5, 2400), rawW));
+      const nextScaleX = clampedW / Math.max(1, orig.width);
+      return {
+        dx: 0,
+        dy: 0,
+        scale: 1,
+        scaleX: nextScaleX,
+        anchorX,
+        anchorY: orig.y,
+      };
+    }
+
     const anchorX = mode === 'nw' || mode === 'sw' ? orig.x + orig.width : orig.x;
     const anchorY = mode === 'nw' || mode === 'ne' ? orig.y + orig.height : orig.y;
     const handleX = mode === 'nw' || mode === 'sw' ? orig.x : orig.x + orig.width;
@@ -2661,13 +2753,33 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
     const minScale = Math.max(0.15, 24 / Math.max(24, Math.max(orig.width, orig.height)));
     const nextScale = Math.max(minScale, Math.min(8, rawScale));
 
-    setLassoTransform({
+    return {
       dx: 0,
       dy: 0,
       scale: nextScale,
       anchorX,
       anchorY,
-    });
+    };
+  };
+
+  const moveLassoTransform = (e: PointerEvent) => {
+    if (!lassoTransformState || e.pointerId !== lassoTransformState.pointerId) return;
+    e.preventDefault();
+    const scale = Math.max(0.2, camera().zoom);
+    const dx = (e.clientX - lassoTransformState.startClientX) / scale;
+    const dy = (e.clientY - lassoTransformState.startClientY) / scale;
+
+    if (!lassoTransformState.changed && Math.hypot(dx, dy) < 1.2 / scale) return;
+    lassoTransformState.changed = true;
+
+    setLassoTransform(
+      computeLassoTransformForMode(
+        lassoTransformState.mode,
+        lassoTransformState.origBounds,
+        dx,
+        dy
+      )
+    );
     scheduleLiveRender();
   };
 
@@ -2688,14 +2800,123 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
 
     const p = page();
     if (state.changed && finalTransform && p) {
-      const nextSnapshot = applyTransformToPageSnapshot(p, state.selection, finalTransform);
+      const ctx = baseCanvasRef?.getContext('2d') ?? null;
+      const { snapshot, nextSelection } = applyTransformToPageSnapshot(
+        p,
+        state.selection,
+        finalTransform,
+        ctx
+      );
       pendingLiveClearAfterBaseRender = true;
       batch(() => {
         setLassoTransform(null);
-        props.store.commitCanvasSnapshot(nextSnapshot, undefined, props.pageId);
+        props.store.commitCanvasSnapshot(snapshot, undefined, props.pageId);
+        if (state.selection.backgroundSnippet) {
+          props.onSetLassoSelection(nextSelection);
+        }
       });
     } else {
       setLassoTransform(null);
+      clearLiveCanvas();
+    }
+  };
+
+  // ==================== PDF LASSO TEXT DIRECT MOVE / RESIZE (WORLD COORDINATES) ====================
+  const startPdfLassoTransform = (mode: 'move' | LassoResizeCorner, e: PointerEvent) => {
+    const pdfSel = localPdfLassoSelection();
+    if (!pdfSel) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    const target = e.currentTarget as HTMLElement;
+    try {
+      target.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+
+    const baseText = pdfLassoSelectionToCanvasText(pdfSel, { color: 'auto' });
+    pdfLassoTransformState = {
+      mode,
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origBounds: { ...pdfSel.bounds },
+      baseText,
+      changed: false,
+    };
+    setPdfLassoTransform({
+      ...IDENTITY_LASSO_TRANSFORM,
+      anchorX: pdfSel.bounds.x,
+      anchorY: pdfSel.bounds.y,
+    });
+    scheduleLiveRender();
+  };
+
+  const movePdfLassoTransform = (e: PointerEvent) => {
+    if (!pdfLassoTransformState || e.pointerId !== pdfLassoTransformState.pointerId) return;
+    e.preventDefault();
+    const scale = Math.max(0.2, camera().zoom);
+    const dx = (e.clientX - pdfLassoTransformState.startClientX) / scale;
+    const dy = (e.clientY - pdfLassoTransformState.startClientY) / scale;
+
+    if (!pdfLassoTransformState.changed && Math.hypot(dx, dy) < 1.2 / scale) return;
+    pdfLassoTransformState.changed = true;
+
+    setPdfLassoTransform(
+      computeLassoTransformForMode(
+        pdfLassoTransformState.mode,
+        pdfLassoTransformState.origBounds,
+        dx,
+        dy
+      )
+    );
+    scheduleLiveRender();
+  };
+
+  const endPdfLassoTransform = (e: PointerEvent) => {
+    if (!pdfLassoTransformState || e.pointerId !== pdfLassoTransformState.pointerId) return;
+    const target = e.currentTarget as HTMLElement;
+    if (target.hasPointerCapture(e.pointerId)) {
+      try {
+        target.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    }
+
+    const state = pdfLassoTransformState;
+    const finalTransform = pdfLassoTransform();
+    pdfLassoTransformState = null;
+
+    const p = page();
+    if (state.changed && finalTransform && p) {
+      const ctx = baseCanvasRef?.getContext('2d') ?? null;
+      const liftedText = transformCanvasTextItem(state.baseText, finalTransform, ctx);
+      pendingLiveClearAfterBaseRender = true;
+      batch(() => {
+        setPdfLassoTransform(null);
+        props.store.commitCanvasSnapshot(
+          {
+            strokes: p.strokes,
+            texts: [...p.texts, liftedText],
+            images: p.images,
+          },
+          undefined,
+          props.pageId
+        );
+        props.onSetPdfLassoSelection(null);
+        props.onSetLassoSelection({
+          pageId: props.pageId,
+          strokeIds: [],
+          textIds: [liftedText.id],
+          imageIds: [],
+        });
+      });
+    } else {
+      setPdfLassoTransform(null);
       clearLiveCanvas();
     }
   };
@@ -2907,16 +3128,31 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
                 isPaperDark(currPage().paperConfig, props.store.theme());
               const singleImage = createMemo(() => {
                 const s = sel();
-                if (s.imageIds.length !== 1 || s.strokeIds.length > 0 || s.textIds.length > 0) {
+                if (
+                  s.imageIds.length !== 1 ||
+                  s.strokeIds.length > 0 ||
+                  s.textIds.length > 0 ||
+                  Boolean(s.backgroundSnippet)
+                ) {
                   return null;
                 }
                 return currPage().images.find((img) => img.id === s.imageIds[0]) ?? null;
               });
               const singleText = createMemo(() => {
                 const s = sel();
-                if (s.textIds.length !== 1 || s.strokeIds.length > 0 || s.imageIds.length > 0) {
+                if (
+                  s.textIds.length !== 1 ||
+                  s.strokeIds.length > 0 ||
+                  s.imageIds.length > 0 ||
+                  Boolean(s.backgroundSnippet)
+                ) {
                   return null;
                 }
+                return currPage().texts.find((t) => t.id === s.textIds[0]) ?? null;
+              });
+              const selectedTextSample = createMemo(() => {
+                const s = sel();
+                if (s.textIds.length === 0) return null;
                 return currPage().texts.find((t) => t.id === s.textIds[0]) ?? null;
               });
               return (
@@ -2929,12 +3165,14 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
                   strokeCount={sel().strokeIds.length}
                   textCount={sel().textIds.length}
                   imageCount={sel().imageIds.length}
+                  hasBackgroundSnippet={Boolean(sel().backgroundSnippet)}
                   hasColorableItems={
                     sel().strokeIds.length > 0 || sel().textIds.length > 0
                   }
                   paperIsDark={paperDark()}
                   isTransforming={isLassoTransforming()}
                   singleSelectedImage={singleImage()}
+                  selectedTextSample={selectedTextSample()}
                   multiImagesOnPage={currPage().images.length > 1}
                   onEditSingleText={
                     singleText()
@@ -2952,6 +3190,7 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
                         }
                       : undefined
                   }
+                  onStyleTexts={props.onStyleLassoTexts}
                   onImageOpacityStart={() => {
                     const p = currPage();
                     opacityBeforeSnapshot = {
@@ -3008,11 +3247,19 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
               return (
                 <CanvasPdfLassoOverlay
                   selection={pdfSel()}
+                  displayedBounds={displayedPdfLassoBounds()}
+                  isTransforming={isPdfLassoTransforming()}
                   scale={cam().zoom}
                   offsetX={-cam().x * cam().zoom}
                   offsetY={-cam().y * cam().zoom}
+                  onStartMove={(e) => startPdfLassoTransform('move', e)}
+                  onStartResize={(corner, e) => startPdfLassoTransform(corner, e)}
+                  onMoveTransform={movePdfLassoTransform}
+                  onEndTransform={endPdfLassoTransform}
                   onCopyText={props.onCopyPdfLassoText}
+                  onDuplicateAsText={props.onDuplicatePdfLassoAsText}
                   onInsertAsText={props.onInsertPdfLassoAsText}
+                  onSwitchToBackgroundSnippet={props.onSwitchPdfLassoToBackground}
                   onDismiss={() => props.onSetPdfLassoSelection(null)}
                 />
               );

@@ -535,6 +535,98 @@ function drawPageBackgroundImage(
   ctx.restore();
 }
 
+export interface CroppedBackgroundResult {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  src: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  name: string;
+  opacity: number;
+}
+
+/**
+ * Synchronously crops a rectangular region (in logical page coordinates) from the page's
+ * cached `backgroundImage` (PDF or imported image), matching `drawPageBackgroundImage`'s
+ * exact contain-centered layout. Returns null if no background image is loaded or overlap is too small.
+ */
+export function cropBackgroundImageRect(
+  page: CanvasPage,
+  rect: { x: number; y: number; width: number; height: number }
+): CroppedBackgroundResult | null {
+  const bgImg = page.backgroundImage;
+  if (!bgImg || !bgImg.src) return null;
+  const img = getCachedImage(bgImg.src);
+  if (!img || img.naturalWidth < 2 || img.naturalHeight < 2) return null;
+
+  const containScale = Math.min(
+    page.width / Math.max(1, img.naturalWidth),
+    page.height / Math.max(1, img.naturalHeight)
+  );
+  const bgDrawW = img.naturalWidth * containScale;
+  const bgDrawH = img.naturalHeight * containScale;
+  const bgX = (page.width - bgDrawW) / 2;
+  const bgY = (page.height - bgDrawH) / 2;
+
+  // Intersect requested logical rect with the actual drawn background bounds
+  const x1 = Math.max(bgX, rect.x);
+  const y1 = Math.max(bgY, rect.y);
+  const x2 = Math.min(bgX + bgDrawW, rect.x + rect.width);
+  const y2 = Math.min(bgY + bgDrawH, rect.y + rect.height);
+  const cropW = x2 - x1;
+  const cropH = y2 - y1;
+
+  if (cropW < 14 || cropH < 14) return null;
+
+  const sx = ((x1 - bgX) / Math.max(1, bgDrawW)) * img.naturalWidth;
+  const sy = ((y1 - bgY) / Math.max(1, bgDrawH)) * img.naturalHeight;
+  const sw = (cropW / Math.max(1, bgDrawW)) * img.naturalWidth;
+  const sh = (cropH / Math.max(1, bgDrawH)) * img.naturalHeight;
+
+  const maxEdge = 1600;
+  const outScale = Math.min(1, maxEdge / Math.max(1, sw, sh));
+  const outW = Math.max(2, Math.round(sw * outScale));
+  const outH = Math.max(2, Math.round(sh * outScale));
+
+  const offscreen = document.createElement('canvas');
+  offscreen.width = outW;
+  offscreen.height = outH;
+  const ctx = offscreen.getContext('2d');
+  if (!ctx) return null;
+
+  const preserveAlpha =
+    bgImg.sourceType === 'image' &&
+    (bgImg.src.startsWith('data:image/png') || bgImg.src.startsWith('data:image/webp'));
+
+  if (!preserveAlpha) {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, outW, outH);
+  }
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
+
+  const src = preserveAlpha
+    ? offscreen.toDataURL('image/png')
+    : offscreen.toDataURL('image/jpeg', 0.9);
+
+  const baseName = bgImg.name.replace(/\.[^.]+$/, '').trim() || 'Hintergrund';
+  return {
+    x: Math.round(x1 * 10) / 10,
+    y: Math.round(y1 * 10) / 10,
+    width: Math.round(cropW * 10) / 10,
+    height: Math.round(cropH * 10) / 10,
+    src,
+    naturalWidth: outW,
+    naturalHeight: outH,
+    name: `Ausschnitt – ${baseName}`,
+    opacity: Math.max(0.05, Math.min(1, bgImg.opacity ?? 1)),
+  };
+}
+
 export interface CanvasHiddenIds {
   strokes?: ReadonlySet<string>;
   texts?: ReadonlySet<string>;
