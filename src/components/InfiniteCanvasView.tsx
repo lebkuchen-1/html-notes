@@ -53,11 +53,14 @@ import {
   renderSelectedItemsPreview,
   selectPageItemAtPoint,
   selectPageItemsInLasso,
+  selectPdfTextInLasso,
   transformBounds,
   type LassoBounds,
+  type LassoLayerFilter,
   type LassoPoint,
   type LassoSelection,
   type LassoTransform,
+  type PdfLassoSelection,
 } from '../utils/lasso';
 import { extractPdfFilesFromTransfer } from '../utils/pageImport';
 import { generateId } from '../utils/storage';
@@ -100,8 +103,10 @@ import {
 } from './CanvasPageSheet';
 import {
   CanvasLassoOverlay,
+  CanvasPdfLassoOverlay,
   type LassoResizeCorner,
 } from './CanvasLassoOverlay';
+import { PdfTextLayer } from './PdfTextLayer';
 import {
   CanvasOcclusionOverlay,
   type OcclusionDisplayMode,
@@ -177,6 +182,8 @@ interface InfiniteCanvasViewProps {
   editingText: EditingTextState | null;
   selectedImage: SelectedImageState | null;
   lassoSelection: LassoSelection | null;
+  lassoLayers: LassoLayerFilter;
+  pdfLassoSelection: PdfLassoSelection | null;
   occlusionDisplayMode: OcclusionDisplayMode;
   selectedOcclusion: SelectedOcclusionState | null;
   revealedOcclusionIds: ReadonlySet<string>;
@@ -199,6 +206,9 @@ interface InfiniteCanvasViewProps {
   onExitScribble: () => void;
   onSetSelectedImage: (next: SelectedImageState | null) => void;
   onSetLassoSelection: (next: LassoSelection | null) => void;
+  onSetPdfLassoSelection: (next: PdfLassoSelection | null) => void;
+  onCopyPdfLassoText: () => void;
+  onInsertPdfLassoAsText: () => void;
   onCopyLasso: () => void;
   onCutLasso: () => void;
   onDuplicateLasso: () => void;
@@ -356,6 +366,14 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
     const imageIds = sel.imageIds.filter((id) => p.images.some((img) => img.id === id));
     if (strokeIds.length === 0 && textIds.length === 0 && imageIds.length === 0) return null;
     return { pageId: sel.pageId, strokeIds, textIds, imageIds };
+  });
+
+  const localPdfLassoSelection = createMemo<PdfLassoSelection | null>(() => {
+    const sel = props.pdfLassoSelection;
+    const p = page();
+    if (!sel || !p || sel.pageId !== props.pageId) return null;
+    if (!p.backgroundImage?.textLayer?.length) return null;
+    return sel;
   });
 
   const localLassoBounds = createMemo<LassoBounds | null>(() => {
@@ -1103,18 +1121,31 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
         if (totalLen < tapThresholdWorld) {
           if (hadSelectionBefore) {
             props.onSetLassoSelection(null);
+            props.onSetPdfLassoSelection(null);
           } else {
             const hit = selectPageItemAtPoint(
               p,
               pts[0],
               ctx,
-              10 / Math.max(0.35, camera().zoom)
+              10 / Math.max(0.35, camera().zoom),
+              props.lassoLayers
             );
             props.onSetLassoSelection(hit);
+            props.onSetPdfLassoSelection(null);
           }
         } else {
-          const selected = selectPageItemsInLasso(p, pts, ctx);
-          props.onSetLassoSelection(selected);
+          const selected = selectPageItemsInLasso(p, pts, ctx, props.lassoLayers);
+          if (selected) {
+            props.onSetLassoSelection(selected);
+            props.onSetPdfLassoSelection(null);
+          } else if (props.lassoLayers.texts) {
+            const pdfSel = selectPdfTextInLasso(p, pts);
+            props.onSetLassoSelection(null);
+            props.onSetPdfLassoSelection(pdfSel);
+          } else {
+            props.onSetLassoSelection(null);
+            props.onSetPdfLassoSelection(null);
+          }
         }
       }
       return;
@@ -1429,7 +1460,7 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
       if (!el) return false;
       return Boolean(
         el.closest(
-          'button, input, select, textarea, label, a, summary, [role="button"], [role="tab"], .canvas-text-overlay, .canvas-image-selection, .canvas-lasso-selection, .canvas-occlusion-box, .canvas-occlusion-bar, .occ-practice-peek-btn, .occ-practice-grade-btn, .occ-practice-corner-controls, .canvas-ruler, .export-region-interactive, .present-hud, .present-reveal-trigger'
+          'button, input, select, textarea, label, a, summary, [role="button"], [role="tab"], .canvas-text-overlay, .canvas-image-selection, .canvas-lasso-selection, .pdf-text-span, .pdf-selection-copy-btn, .canvas-pdf-lasso-selection, .canvas-occlusion-box, .canvas-occlusion-bar, .occ-practice-peek-btn, .occ-practice-grade-btn, .occ-practice-corner-controls, .canvas-ruler, .export-region-interactive, .present-hud, .present-reveal-trigger'
         )
       );
     };
@@ -1976,8 +2007,9 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
     if (props.selectedImage) props.onSetSelectedImage(null);
     const hadSelectedOccAtDown = Boolean(props.selectedOcclusion);
     if (props.selectedOcclusion) props.onSetSelectedOcclusion(null);
-    hadLassoSelectionAtDown = Boolean(props.lassoSelection);
+    hadLassoSelectionAtDown = Boolean(props.lassoSelection || props.pdfLassoSelection);
     if (props.lassoSelection) props.onSetLassoSelection(null);
+    if (props.pdfLassoSelection) props.onSetPdfLassoSelection(null);
 
     e.preventDefault();
     props.onPointerTypeChange(e.pointerType);
@@ -2747,6 +2779,37 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
             onContextMenu={(e) => e.preventDefault()}
           />
 
+          {/* Interactive Selectable PDF Text Layer (World Coordinates, active in 'select' tool) */}
+          <PdfTextLayer
+            spans={currPage().backgroundImage?.textLayer ?? []}
+            scale={camera().zoom}
+            offsetX={-camera().x * camera().zoom}
+            offsetY={-camera().y * camera().zoom}
+            interactive={
+              props.tool === 'select' &&
+              !spacePressed() &&
+              !props.exportRegionActive &&
+              props.occlusionDisplayMode !== 'study' &&
+              !localEditingText()
+            }
+            onCopyText={() => props.store.showToast('PDF-Text kopiert')}
+            onCollapsedClick={(clientX, clientY) => {
+              const wpt = clientToWorld(clientX, clientY);
+              const pt = { x: wpt.x, y: wpt.y, pressure: 0.5 };
+              const hitText = findTextAtPoint(pt);
+              if (hitText) {
+                openTextEditorAt(pt, true);
+                return;
+              }
+              const hitImg = findImageAtPoint(pt);
+              if (hitImg) {
+                props.onSetSelectedImage({ pageId: props.pageId, imageId: hitImg.id });
+              } else {
+                props.onSetSelectedImage(null);
+              }
+            }}
+          />
+
           {/* Canvas Flashcard Occlusion Overlay (World Coordinates) */}
           <CanvasOcclusionOverlay
             occlusions={currPage().occlusions ?? []}
@@ -2842,6 +2905,20 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
               const b = () => displayedLassoBounds()!;
               const paperDark = () =>
                 isPaperDark(currPage().paperConfig, props.store.theme());
+              const singleImage = createMemo(() => {
+                const s = sel();
+                if (s.imageIds.length !== 1 || s.strokeIds.length > 0 || s.textIds.length > 0) {
+                  return null;
+                }
+                return currPage().images.find((img) => img.id === s.imageIds[0]) ?? null;
+              });
+              const singleText = createMemo(() => {
+                const s = sel();
+                if (s.textIds.length !== 1 || s.strokeIds.length > 0 || s.imageIds.length > 0) {
+                  return null;
+                }
+                return currPage().texts.find((t) => t.id === s.textIds[0]) ?? null;
+              });
               return (
                 <CanvasLassoOverlay
                   leftPx={(b().x - cam().x) * cam().zoom}
@@ -2849,11 +2926,66 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
                   widthPx={b().width * cam().zoom}
                   heightPx={b().height * cam().zoom}
                   itemCount={getLassoItemCount(sel())}
+                  strokeCount={sel().strokeIds.length}
+                  textCount={sel().textIds.length}
+                  imageCount={sel().imageIds.length}
                   hasColorableItems={
                     sel().strokeIds.length > 0 || sel().textIds.length > 0
                   }
                   paperIsDark={paperDark()}
                   isTransforming={isLassoTransforming()}
+                  singleSelectedImage={singleImage()}
+                  multiImagesOnPage={currPage().images.length > 1}
+                  onEditSingleText={
+                    singleText()
+                      ? () => {
+                          const item = singleText();
+                          if (!item) return;
+                          props.onSetLassoSelection(null);
+                          props.onSetEditingText({ pageId: props.pageId, item: { ...item } });
+                          props.onSyncTextStyle({
+                            fontSize: item.fontSize,
+                            fontFamily: item.fontFamily,
+                            bold: item.bold,
+                          });
+                          requestAnimationFrame(() => textInputRef?.focus());
+                        }
+                      : undefined
+                  }
+                  onImageOpacityStart={() => {
+                    const p = currPage();
+                    opacityBeforeSnapshot = {
+                      strokes: p.strokes,
+                      texts: p.texts,
+                      images: p.images.map((item) => ({ ...item })),
+                    };
+                  }}
+                  onImageOpacityLive={(opacity) => {
+                    const img = singleImage();
+                    if (!img) return;
+                    props.store.updateCanvasImageLive({ ...img, opacity }, props.pageId);
+                  }}
+                  onImageOpacityCommit={(opacity) => {
+                    const img = singleImage();
+                    const prevSnap = opacityBeforeSnapshot;
+                    opacityBeforeSnapshot = null;
+                    if (!img) return;
+                    props.store.updateCanvasImage(
+                      { ...img, opacity },
+                      prevSnap ?? undefined,
+                      props.pageId
+                    );
+                  }}
+                  onImageSendBack={() => {
+                    const img = singleImage();
+                    if (!img) return;
+                    props.store.reorderCanvasImage(img.id, 'back', props.pageId);
+                  }}
+                  onImageBringFront={() => {
+                    const img = singleImage();
+                    if (!img) return;
+                    props.store.reorderCanvasImage(img.id, 'front', props.pageId);
+                  }}
                   onStartMove={(e) => startLassoTransform('move', e)}
                   onStartResize={(corner, e) => startLassoTransform(corner, e)}
                   onMoveTransform={moveLassoTransform}
@@ -2864,6 +2996,24 @@ export function InfiniteCanvasView(props: InfiniteCanvasViewProps) {
                   onDuplicate={props.onDuplicateLasso}
                   onDelete={props.onDeleteLasso}
                   onDismiss={() => props.onSetLassoSelection(null)}
+                />
+              );
+            }}
+          </Show>
+
+          {/* PDF Text Captured by Lasso Overlay (World Coordinates) */}
+          <Show when={localPdfLassoSelection()}>
+            {(pdfSel) => {
+              const cam = () => camera();
+              return (
+                <CanvasPdfLassoOverlay
+                  selection={pdfSel()}
+                  scale={cam().zoom}
+                  offsetX={-cam().x * cam().zoom}
+                  offsetY={-cam().y * cam().zoom}
+                  onCopyText={props.onCopyPdfLassoText}
+                  onInsertAsText={props.onInsertPdfLassoAsText}
+                  onDismiss={() => props.onSetPdfLassoSelection(null)}
                 />
               );
             }}

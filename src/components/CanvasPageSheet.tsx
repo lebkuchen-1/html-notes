@@ -49,11 +49,14 @@ import {
   renderSelectedItemsPreview,
   selectPageItemAtPoint,
   selectPageItemsInLasso,
+  selectPdfTextInLasso,
   transformBounds,
   type LassoBounds,
+  type LassoLayerFilter,
   type LassoPoint,
   type LassoSelection,
   type LassoTransform,
+  type PdfLassoSelection,
 } from '../utils/lasso';
 import { extractPdfFilesFromTransfer } from '../utils/pageImport';
 import { generateId } from '../utils/storage';
@@ -82,8 +85,10 @@ import {
 } from '../utils/shapeRecognizer';
 import {
   CanvasLassoOverlay,
+  CanvasPdfLassoOverlay,
   type LassoResizeCorner,
 } from './CanvasLassoOverlay';
+import { PdfTextLayer } from './PdfTextLayer';
 import {
   CanvasOcclusionOverlay,
   type OcclusionDisplayMode,
@@ -171,6 +176,8 @@ interface CanvasPageSheetProps {
   editingText: EditingTextState | null;
   selectedImage: SelectedImageState | null;
   lassoSelection: LassoSelection | null;
+  lassoLayers: LassoLayerFilter;
+  pdfLassoSelection: PdfLassoSelection | null;
   occlusionDisplayMode: OcclusionDisplayMode;
   selectedOcclusion: SelectedOcclusionState | null;
   revealedOcclusionIds: ReadonlySet<string>;
@@ -193,6 +200,9 @@ interface CanvasPageSheetProps {
   onExitScribble: () => void;
   onSetSelectedImage: (next: SelectedImageState | null) => void;
   onSetLassoSelection: (next: LassoSelection | null) => void;
+  onSetPdfLassoSelection: (next: PdfLassoSelection | null) => void;
+  onCopyPdfLassoText: () => void;
+  onInsertPdfLassoAsText: () => void;
   onCopyLasso: () => void;
   onCutLasso: () => void;
   onDuplicateLasso: () => void;
@@ -334,6 +344,14 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
     const imageIds = sel.imageIds.filter((id) => p.images.some((img) => img.id === id));
     if (strokeIds.length === 0 && textIds.length === 0 && imageIds.length === 0) return null;
     return { pageId: sel.pageId, strokeIds, textIds, imageIds };
+  });
+
+  const localPdfLassoSelection = createMemo<PdfLassoSelection | null>(() => {
+    const sel = props.pdfLassoSelection;
+    const p = page();
+    if (!sel || !p || sel.pageId !== props.pageId) return null;
+    if (!p.backgroundImage?.textLayer?.length) return null;
+    return sel;
   });
 
   const localLassoBounds = createMemo<LassoBounds | null>(() => {
@@ -961,18 +979,31 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
           // Short tap: dismiss existing selection, or tap-to-select a single object if none was active
           if (hadSelectionBefore) {
             props.onSetLassoSelection(null);
+            props.onSetPdfLassoSelection(null);
           } else {
             const hit = selectPageItemAtPoint(
               p,
               pts[0],
               ctx,
-              10 / Math.max(0.45, cssSize().scale)
+              10 / Math.max(0.45, cssSize().scale),
+              props.lassoLayers
             );
             props.onSetLassoSelection(hit);
+            props.onSetPdfLassoSelection(null);
           }
         } else {
-          const selected = selectPageItemsInLasso(p, pts, ctx);
-          props.onSetLassoSelection(selected);
+          const selected = selectPageItemsInLasso(p, pts, ctx, props.lassoLayers);
+          if (selected) {
+            props.onSetLassoSelection(selected);
+            props.onSetPdfLassoSelection(null);
+          } else if (props.lassoLayers.texts) {
+            const pdfSel = selectPdfTextInLasso(p, pts);
+            props.onSetLassoSelection(null);
+            props.onSetPdfLassoSelection(pdfSel);
+          } else {
+            props.onSetLassoSelection(null);
+            props.onSetPdfLassoSelection(null);
+          }
         }
       }
       return;
@@ -1233,8 +1264,9 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
     if (props.selectedImage) props.onSetSelectedImage(null);
     const hadSelectedOccAtDown = Boolean(props.selectedOcclusion);
     if (props.selectedOcclusion) props.onSetSelectedOcclusion(null);
-    hadLassoSelectionAtDown = Boolean(props.lassoSelection);
+    hadLassoSelectionAtDown = Boolean(props.lassoSelection || props.pdfLassoSelection);
     if (props.lassoSelection) props.onSetLassoSelection(null);
+    if (props.pdfLassoSelection) props.onSetPdfLassoSelection(null);
 
     e.preventDefault();
     props.onPointerTypeChange(e.pointerType);
@@ -1932,8 +1964,17 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
                   <span
                     class="sheet-source-badge"
                     classList={{ 'is-pdf': bg().sourceType === 'pdf' }}
+                    title={
+                      bg().sourceType === 'pdf' && bg().textLayer?.length
+                        ? 'Textbasiertes PDF — Text über Auswählen oder Lasso kopierbar'
+                        : undefined
+                    }
                   >
-                    {bg().sourceType === 'pdf' ? 'PDF' : 'Bild'}
+                    {bg().sourceType === 'pdf'
+                      ? bg().textLayer?.length
+                        ? 'PDF · Text'
+                        : 'PDF'
+                      : 'Bild'}
                   </span>
                 )}
               </Show>
@@ -2106,6 +2147,40 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
               onContextMenu={(e) => e.preventDefault()}
             />
 
+            {/* Interactive Selectable PDF Text Layer (active in 'select' tool on text-based PDFs) */}
+            <PdfTextLayer
+              spans={currPage().backgroundImage?.textLayer ?? []}
+              scale={cssSize().scale}
+              interactive={
+                props.tool === 'select' &&
+                props.occlusionDisplayMode !== 'study' &&
+                !localEditingText()
+              }
+              onCopyText={() => props.store.showToast('PDF-Text kopiert')}
+              onCollapsedClick={(clientX, clientY) => {
+                if (!liveCanvasRef) return;
+                const p = currPage();
+                const rect = liveCanvasRef.getBoundingClientRect();
+                const pt = {
+                  x: ((clientX - rect.left) / Math.max(1, rect.width)) * p.width,
+                  y: ((clientY - rect.top) / Math.max(1, rect.height)) * p.height,
+                  pressure: 0.5,
+                };
+                if (!isActivePage()) props.store.setActivePage(props.pageId);
+                const hitText = findTextAtPoint(pt);
+                if (hitText) {
+                  openTextEditorAt(pt, true);
+                  return;
+                }
+                const hitImg = findImageAtPoint(pt);
+                if (hitImg) {
+                  props.onSetSelectedImage({ pageId: props.pageId, imageId: hitImg.id });
+                } else {
+                  props.onSetSelectedImage(null);
+                }
+              }}
+            />
+
             {/* Canvas Flashcard Occlusion Overlay (Stellen verbergen & Beidseitige Paare A ↔ B) */}
             <CanvasOcclusionOverlay
               occlusions={currPage().occlusions ?? []}
@@ -2199,6 +2274,20 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
                 const b = () => displayedLassoBounds()!;
                 const paperDark = () =>
                   isPaperDark(currPage().paperConfig, props.store.theme());
+                const singleImage = createMemo(() => {
+                  const s = sel();
+                  if (s.imageIds.length !== 1 || s.strokeIds.length > 0 || s.textIds.length > 0) {
+                    return null;
+                  }
+                  return currPage().images.find((img) => img.id === s.imageIds[0]) ?? null;
+                });
+                const singleText = createMemo(() => {
+                  const s = sel();
+                  if (s.textIds.length !== 1 || s.strokeIds.length > 0 || s.imageIds.length > 0) {
+                    return null;
+                  }
+                  return currPage().texts.find((t) => t.id === s.textIds[0]) ?? null;
+                });
                 return (
                   <CanvasLassoOverlay
                     leftPx={b().x * scale()}
@@ -2206,11 +2295,66 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
                     widthPx={b().width * scale()}
                     heightPx={b().height * scale()}
                     itemCount={getLassoItemCount(sel())}
+                    strokeCount={sel().strokeIds.length}
+                    textCount={sel().textIds.length}
+                    imageCount={sel().imageIds.length}
                     hasColorableItems={
                       sel().strokeIds.length > 0 || sel().textIds.length > 0
                     }
                     paperIsDark={paperDark()}
                     isTransforming={isLassoTransforming()}
+                    singleSelectedImage={singleImage()}
+                    multiImagesOnPage={currPage().images.length > 1}
+                    onEditSingleText={
+                      singleText()
+                        ? () => {
+                            const item = singleText();
+                            if (!item) return;
+                            props.onSetLassoSelection(null);
+                            props.onSetEditingText({ pageId: props.pageId, item: { ...item } });
+                            props.onSyncTextStyle({
+                              fontSize: item.fontSize,
+                              fontFamily: item.fontFamily,
+                              bold: item.bold,
+                            });
+                            requestAnimationFrame(() => textInputRef?.focus());
+                          }
+                        : undefined
+                    }
+                    onImageOpacityStart={() => {
+                      const p = currPage();
+                      opacityBeforeSnapshot = {
+                        strokes: p.strokes,
+                        texts: p.texts,
+                        images: p.images.map((item) => ({ ...item })),
+                      };
+                    }}
+                    onImageOpacityLive={(opacity) => {
+                      const img = singleImage();
+                      if (!img) return;
+                      props.store.updateCanvasImageLive({ ...img, opacity }, props.pageId);
+                    }}
+                    onImageOpacityCommit={(opacity) => {
+                      const img = singleImage();
+                      const prevSnap = opacityBeforeSnapshot;
+                      opacityBeforeSnapshot = null;
+                      if (!img) return;
+                      props.store.updateCanvasImage(
+                        { ...img, opacity },
+                        prevSnap ?? undefined,
+                        props.pageId
+                      );
+                    }}
+                    onImageSendBack={() => {
+                      const img = singleImage();
+                      if (!img) return;
+                      props.store.reorderCanvasImage(img.id, 'back', props.pageId);
+                    }}
+                    onImageBringFront={() => {
+                      const img = singleImage();
+                      if (!img) return;
+                      props.store.reorderCanvasImage(img.id, 'front', props.pageId);
+                    }}
                     onStartMove={(e) => startLassoTransform('move', e)}
                     onStartResize={(corner, e) => startLassoTransform(corner, e)}
                     onMoveTransform={moveLassoTransform}
@@ -2224,6 +2368,19 @@ export function CanvasPageSheet(props: CanvasPageSheetProps) {
                   />
                 );
               }}
+            </Show>
+
+            {/* PDF Text Captured by Lasso Overlay */}
+            <Show when={localPdfLassoSelection()}>
+              {(pdfSel) => (
+                <CanvasPdfLassoOverlay
+                  selection={pdfSel()}
+                  scale={cssSize().scale}
+                  onCopyText={props.onCopyPdfLassoText}
+                  onInsertAsText={props.onInsertPdfLassoAsText}
+                  onDismiss={() => props.onSetPdfLassoSelection(null)}
+                />
+              )}
             </Show>
 
             {/* Selected Image Move / Resize Overlay */}

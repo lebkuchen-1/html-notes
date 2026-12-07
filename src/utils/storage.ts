@@ -26,6 +26,7 @@ import {
   type PalmSensitivity,
   type PaperConfig,
   type PaperPattern,
+  type PdfTextSpan,
   type StabilizationLevel,
   type Stroke,
   type ThemeMode,
@@ -621,6 +622,39 @@ function normalizeManualFlashcards(
     .filter((c) => c.front.trim().length > 0);
 }
 
+function normalizePdfTextLayer(raw: unknown): PdfTextSpan[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const out: PdfTextSpan[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.str !== 'string' || rec.str.length === 0) continue;
+    const x = typeof rec.x === 'number' && Number.isFinite(rec.x) ? rec.x : 0;
+    const y = typeof rec.y === 'number' && Number.isFinite(rec.y) ? rec.y : 0;
+    const width =
+      typeof rec.width === 'number' && Number.isFinite(rec.width) && rec.width > 0
+        ? rec.width
+        : 4;
+    const height =
+      typeof rec.height === 'number' && Number.isFinite(rec.height) && rec.height > 0
+        ? rec.height
+        : 12;
+    const fontSize =
+      typeof rec.fontSize === 'number' && Number.isFinite(rec.fontSize) && rec.fontSize > 0
+        ? rec.fontSize
+        : height;
+    const span: PdfTextSpan = { str: rec.str, x, y, width, height, fontSize };
+    if (typeof rec.angle === 'number' && Number.isFinite(rec.angle) && Math.abs(rec.angle) > 0.2) {
+      span.angle = rec.angle;
+    }
+    if (rec.hasEOL === true) {
+      span.hasEOL = true;
+    }
+    out.push(span);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function normalizePage(rawPage: Record<string, unknown>, index: number): CanvasPage {
   const rawWidth =
     typeof rawPage.width === 'number'
@@ -636,6 +670,7 @@ function normalizePage(rawPage: Record<string, unknown>, index: number): CanvasP
         : DEFAULT_CANVAS_HEIGHT;
 
   const rawBg = rawPage.backgroundImage as Record<string, unknown> | null | undefined;
+  const parsedTextLayer = rawBg ? normalizePdfTextLayer(rawBg.textLayer) : undefined;
   const backgroundImage: PageBackgroundImage | null =
     rawBg && typeof rawBg === 'object' && typeof rawBg.src === 'string' && rawBg.src.length > 0
       ? {
@@ -647,6 +682,7 @@ function normalizePage(rawPage: Record<string, unknown>, index: number): CanvasP
             typeof rawBg.opacity === 'number' && rawBg.opacity >= 0.05 && rawBg.opacity <= 1
               ? rawBg.opacity
               : 1,
+          ...(parsedTextLayer ? { textLayer: parsedTextLayer } : {}),
         }
       : null;
 

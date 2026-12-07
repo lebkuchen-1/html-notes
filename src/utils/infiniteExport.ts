@@ -10,7 +10,13 @@ import {
   type InfiniteCamera,
 } from './canvasRenderer';
 import type { LassoSelection } from './lasso';
-import { buildPdfFromJpegPages, canvasToBlob, canvasToJpegBytes, type PdfImagePage } from './pdfWriter';
+import {
+  buildPdfFromJpegPages,
+  canvasToBlob,
+  canvasToJpegBytes,
+  collectPdfTextRunsForRegion,
+  type PdfImagePage,
+} from './pdfWriter';
 
 export interface WorldRect {
   x: number;
@@ -877,16 +883,24 @@ export async function generateInfiniteExportArtifact(
 
     const jpegBytes = await canvasToJpegBytes(offscreen, 0.93);
     // Physical PDF size in points matching our A4 calibration (794px = 210mm = 595.28pt)
-    const widthPt = (worldRect.width / LOGICAL_PX_PER_MM) * PT_PER_MM;
-    const heightPt = (worldRect.height / LOGICAL_PX_PER_MM) * PT_PER_MM;
+    const widthPt = Math.max(72, Math.min(14400, (worldRect.width / LOGICAL_PX_PER_MM) * PT_PER_MM));
+    const heightPt = Math.max(72, Math.min(14400, (worldRect.height / LOGICAL_PX_PER_MM) * PT_PER_MM));
+    const textRuns = collectPdfTextRunsForRegion(
+      filteredPage,
+      worldRect,
+      { xPt: 0, yTopPt: 0, widthPt, heightPt },
+      heightPt,
+      ctx
+    );
 
     const blob = buildPdfFromJpegPages([
       {
-        widthPt: Math.max(72, Math.min(14400, widthPt)),
-        heightPt: Math.max(72, Math.min(14400, heightPt)),
+        widthPt,
+        heightPt,
         jpegBytes,
         pixelWidth: metrics.pixelWidth,
         pixelHeight: metrics.pixelHeight,
+        ...(textRuns.length > 0 ? { textRuns } : {}),
       },
     ]);
 
@@ -988,12 +1002,27 @@ export async function generateInfiniteExportArtifact(
     }
 
     const jpegBytes = await canvasToJpegBytes(pageCanvas, 0.92);
+    const tilePageWidthPt = layout.paper.widthMm * PT_PER_MM;
+    const tilePageHeightPt = layout.paper.heightMm * PT_PER_MM;
+    const tileTextRuns = collectPdfTextRunsForRegion(
+      filteredPage,
+      tile.worldRect,
+      {
+        xPt: tile.drawXmm * PT_PER_MM,
+        yTopPt: tile.drawYmm * PT_PER_MM,
+        widthPt: tile.drawWmm * PT_PER_MM,
+        heightPt: tile.drawHmm * PT_PER_MM,
+      },
+      tilePageHeightPt,
+      ctx
+    );
     pdfPages.push({
-      widthPt: layout.paper.widthMm * PT_PER_MM,
-      heightPt: layout.paper.heightMm * PT_PER_MM,
+      widthPt: tilePageWidthPt,
+      heightPt: tilePageHeightPt,
       jpegBytes,
       pixelWidth: pagePxW,
       pixelHeight: pagePxH,
+      ...(tileTextRuns.length > 0 ? { textRuns: tileTextRuns } : {}),
     });
 
     // Yield briefly on multi-page builds so UI progress stays responsive on iPadOS

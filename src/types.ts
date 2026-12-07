@@ -218,12 +218,34 @@ export interface PaperConfig {
   showMargin: boolean;
 }
 
+/** Selectable/copyable text span extracted from an imported text-based PDF (logical page px) */
+export interface PdfTextSpan {
+  /** Extracted text content */
+  str: string;
+  /** Top-left X in logical page coordinates */
+  x: number;
+  /** Top-left Y in logical page coordinates */
+  y: number;
+  /** Bounding width in logical page coordinates */
+  width: number;
+  /** Bounding height in logical page coordinates */
+  height: number;
+  /** Logical font size in px */
+  fontSize: number;
+  /** Optional rotation in degrees (omitted when ~0) */
+  angle?: number;
+  /** True when PDF.js marked an end-of-line after this span */
+  hasEOL?: boolean;
+}
+
 export interface PageBackgroundImage {
   src: string;
   name: string;
   sourceType: 'pdf' | 'image';
   pageNumber?: number;
   opacity: number;
+  /** Preserved text spans for imported text-based PDFs (enables selection, copy & searchable PDF export) */
+  textLayer?: PdfTextSpan[];
 }
 
 export interface CanvasPage {

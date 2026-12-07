@@ -22,7 +22,14 @@ import {
   type PdfPaperPresetId,
   type WorldRect,
 } from './infiniteExport';
-import { buildPdfFromJpegPages, canvasToBlob, canvasToJpegBytes, type PdfImagePage } from './pdfWriter';
+import {
+  buildPdfFromJpegPages,
+  canvasToBlob,
+  canvasToJpegBytes,
+  collectPdfTextRunsForRegion,
+  type PdfExportTextRun,
+  type PdfImagePage,
+} from './pdfWriter';
 
 export type PagesExportScope = 'current' | 'all' | 'selected' | 'selection';
 export type PagesExportFormat = 'pdf' | 'png' | 'jpeg';
@@ -462,6 +469,7 @@ export async function generatePagesExportArtifacts(
 
       let pageWidthPt: number;
       let pageHeightPt: number;
+      let textRuns: PdfExportTextRun[] = [];
       const offscreen = document.createElement('canvas');
 
       if (!fixedPaper) {
@@ -503,6 +511,13 @@ export async function generatePagesExportArtifacts(
 
         pageWidthPt = Math.max(72, Math.min(14400, (srcRect.width / LOGICAL_PX_PER_MM) * PT_PER_MM));
         pageHeightPt = Math.max(72, Math.min(14400, (srcRect.height / LOGICAL_PX_PER_MM) * PT_PER_MM));
+        textRuns = collectPdfTextRunsForRegion(
+          filtered,
+          srcRect,
+          { xPt: 0, yTopPt: 0, widthPt: pageWidthPt, heightPt: pageHeightPt },
+          pageHeightPt,
+          ctx
+        );
       } else {
         // Fit proportionally centered onto chosen physical print sheet (A4 / A3 / Letter)
         const dpiMul = options.scale === 1 ? 1.5 : options.scale === 2 ? 2.15 : 2.8;
@@ -569,6 +584,20 @@ export async function generatePagesExportArtifacts(
 
         pageWidthPt = fixedPaper.widthMm * PT_PER_MM;
         pageHeightPt = fixedPaper.heightMm * PT_PER_MM;
+        const ptPerPxX = pageWidthPt / Math.max(1, safeDims.pixelWidth);
+        const ptPerPxY = pageHeightPt / Math.max(1, safeDims.pixelHeight);
+        textRuns = collectPdfTextRunsForRegion(
+          filtered,
+          srcRect,
+          {
+            xPt: drawX * ptPerPxX,
+            yTopPt: drawY * ptPerPxY,
+            widthPt: drawW * ptPerPxX,
+            heightPt: drawH * ptPerPxY,
+          },
+          pageHeightPt,
+          ctx
+        );
       }
 
       const jpegBytes = await canvasToJpegBytes(offscreen, 0.92);
@@ -578,6 +607,7 @@ export async function generatePagesExportArtifacts(
         jpegBytes,
         pixelWidth: offscreen.width,
         pixelHeight: offscreen.height,
+        ...(textRuns.length > 0 ? { textRuns } : {}),
       });
 
       if (chosenPages.length > 2) {

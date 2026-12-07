@@ -4,6 +4,7 @@ import type {
   CanvasPage,
   CanvasSnapshot,
   CanvasTextItem,
+  PdfTextSpan,
   Stroke,
   ThemeMode,
 } from '../types';
@@ -24,11 +25,50 @@ export interface LassoPoint {
   y: number;
 }
 
+/** Layer filter for Lasso selection (matches Export dialog layer categories) */
+export interface LassoLayerFilter {
+  /** Stift & Formen (all non-highlighter strokes) */
+  strokes: boolean;
+  /** Textmarker (highlighter strokes) */
+  highlighter: boolean;
+  /** Texte (Canvas text boxes & PDF text capture) */
+  texts: boolean;
+  /** Bilder (movable Canvas images) */
+  images: boolean;
+}
+
+export const DEFAULT_LASSO_LAYERS: LassoLayerFilter = {
+  strokes: true,
+  highlighter: true,
+  texts: true,
+  images: true,
+};
+
+export function isLassoLayerFilterCustom(layers: LassoLayerFilter): boolean {
+  return !(layers.strokes && layers.highlighter && layers.texts && layers.images);
+}
+
+export function countActiveLassoLayers(layers: LassoLayerFilter): number {
+  return (
+    (layers.strokes ? 1 : 0) +
+    (layers.highlighter ? 1 : 0) +
+    (layers.texts ? 1 : 0) +
+    (layers.images ? 1 : 0)
+  );
+}
+
 export interface LassoSelection {
   pageId: string;
   strokeIds: string[];
   textIds: string[];
   imageIds: string[];
+}
+
+export interface PdfLassoSelection {
+  pageId: string;
+  spans: PdfTextSpan[];
+  text: string;
+  bounds: LassoBounds;
 }
 
 export interface LassoBounds {
@@ -295,52 +335,126 @@ function isStrokeSelectedByLasso(
   return insideCount / Math.max(1, sampled) >= 0.35;
 }
 
+function segmentsIntersect(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number
+): boolean {
+  const cross = (ux: number, uy: number, vx: number, vy: number) => ux * vy - uy * vx;
+  const abx = bx - ax;
+  const aby = by - ay;
+  const cdx = dx - cx;
+  const cdy = dy - cy;
+  const d1 = cross(abx, aby, cx - ax, cy - ay);
+  const d2 = cross(abx, aby, dx - ax, dy - ay);
+  const d3 = cross(cdx, cdy, ax - cx, ay - cy);
+  const d4 = cross(cdx, cdy, bx - cx, by - cy);
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) {
+    return true;
+  }
+  return false;
+}
+
+function segmentIntersectsBox(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  box: LassoBounds
+): boolean {
+  const x1 = box.x;
+  const y1 = box.y;
+  const x2 = box.x + box.width;
+  const y2 = box.y + box.height;
+  if (Math.max(ax, bx) < x1 || Math.min(ax, bx) > x2 || Math.max(ay, by) < y1 || Math.min(ay, by) > y2) {
+    return false;
+  }
+  return (
+    segmentsIntersect(ax, ay, bx, by, x1, y1, x2, y1) ||
+    segmentsIntersect(ax, ay, bx, by, x2, y1, x2, y2) ||
+    segmentsIntersect(ax, ay, bx, by, x2, y2, x1, y2) ||
+    segmentsIntersect(ax, ay, bx, by, x1, y2, x1, y1)
+  );
+}
+
 function isBoxSelectedByLasso(
   box: LassoBounds,
   polygon: readonly LassoPoint[],
-  polyBounds: LassoBounds
+  polyBounds: LassoBounds,
+  mode: 'text' | 'image' = 'text'
 ): boolean {
   if (!boundsOverlap(box, polyBounds)) return false;
 
-  const cx = box.x + box.width / 2;
-  const cy = box.y + box.height / 2;
+  const x1 = box.x;
+  const y1 = box.y;
+  const x2 = box.x + box.width;
+  const y2 = box.y + box.height;
+  const cx = (x1 + x2) / 2;
+  const cy = (y1 + y2) / 2;
+
   if (isPointInPolygon({ x: cx, y: cy }, polygon)) return true;
 
-  const corners: LassoPoint[] = [
-    { x: box.x, y: box.y },
-    { x: box.x + box.width, y: box.y },
-    { x: box.x + box.width, y: box.y + box.height },
-    { x: box.x, y: box.y + box.height },
+  // 3×3 sample grid inside the box (corners, edge midpoints & center)
+  const samples: LassoPoint[] = [
+    { x: x1, y: y1 },
+    { x: cx, y: y1 },
+    { x: x2, y: y1 },
+    { x: x2, y: cy },
+    { x: x2, y: y2 },
+    { x: cx, y: y2 },
+    { x: x1, y: y2 },
+    { x: x1, y: cy },
   ];
-  let hits = 0;
-  for (const c of corners) {
-    if (isPointInPolygon(c, polygon)) hits++;
+  let sampleHits = 0;
+  for (const s of samples) {
+    if (isPointInPolygon(s, polygon)) sampleHits++;
   }
-  if (hits >= 2) return true;
+  if (mode === 'text' && sampleHits >= 1) return true;
+  if (mode === 'image' && sampleHits >= 2) return true;
 
-  // Also allow selecting a large box when the user draws a loop completely inside it
-  const polyCenter = {
-    x: polyBounds.x + polyBounds.width / 2,
-    y: polyBounds.y + polyBounds.height / 2,
-  };
-  return (
-    polyBounds.width >= 16 &&
-    polyBounds.height >= 16 &&
-    polyCenter.x >= box.x &&
-    polyCenter.x <= box.x + box.width &&
-    polyCenter.y >= box.y &&
-    polyCenter.y <= box.y + box.height &&
-    polyBounds.x >= box.x - 10 &&
-    polyBounds.x + polyBounds.width <= box.x + box.width + 10 &&
-    polyBounds.y >= box.y - 10 &&
-    polyBounds.y + polyBounds.height <= box.y + box.height + 10
-  );
+  // Check if a corner of an image is clearly encircled
+  if (mode === 'image') {
+    const cornerHits =
+      (isPointInPolygon(samples[0], polygon) ? 1 : 0) +
+      (isPointInPolygon(samples[2], polygon) ? 1 : 0) +
+      (isPointInPolygon(samples[4], polygon) ? 1 : 0) +
+      (isPointInPolygon(samples[6], polygon) ? 1 : 0);
+    if (cornerHits >= 1) return true;
+  }
+
+  // Check how many lasso polygon vertices lie inside the box (handles loops drawn inside or across large texts/images)
+  let polyInsideCount = 0;
+  for (let i = 0; i < polygon.length; i++) {
+    const p = polygon[i];
+    if (p.x >= x1 && p.x <= x2 && p.y >= y1 && p.y <= y2) {
+      polyInsideCount++;
+    }
+  }
+  if (mode === 'text' && polyInsideCount >= 1) return true;
+  if (mode === 'image' && polyInsideCount / Math.max(1, polygon.length) >= 0.2) return true;
+
+  // Check if any lasso segment slices across the box (handles circling across wide text lines or large images)
+  let edgeCrossings = 0;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    if (segmentIntersectsBox(polygon[j].x, polygon[j].y, polygon[i].x, polygon[i].y, box)) {
+      edgeCrossings++;
+      if (mode === 'text' || edgeCrossings >= 2) return true;
+    }
+  }
+
+  return false;
 }
 
 export function selectPageItemsInLasso(
   page: CanvasPage,
   polygon: readonly LassoPoint[],
-  ctx: CanvasRenderingContext2D | null
+  ctx: CanvasRenderingContext2D | null,
+  layers: LassoLayerFilter = DEFAULT_LASSO_LAYERS
 ): LassoSelection | null {
   if (polygon.length < 3) return null;
   const polyBounds = getPolygonBounds(polygon);
@@ -349,31 +463,40 @@ export function selectPageItemsInLasso(
   }
 
   const strokeIds: string[] = [];
-  for (const stroke of page.strokes) {
-    if (isStrokeSelectedByLasso(stroke, polygon, polyBounds)) {
-      strokeIds.push(stroke.id);
+  if (layers.strokes || layers.highlighter) {
+    for (const stroke of page.strokes) {
+      const isHi = stroke.tool === 'highlighter';
+      if (isHi && !layers.highlighter) continue;
+      if (!isHi && !layers.strokes) continue;
+      if (isStrokeSelectedByLasso(stroke, polygon, polyBounds)) {
+        strokeIds.push(stroke.id);
+      }
     }
   }
 
   const textIds: string[] = [];
-  for (const item of page.texts) {
-    if (!item.text) continue;
-    const box = getTextItemBounds(item, ctx);
-    if (isBoxSelectedByLasso(box, polygon, polyBounds)) {
-      textIds.push(item.id);
+  if (layers.texts) {
+    for (const item of page.texts) {
+      if (!item.text) continue;
+      const box = getTextItemBounds(item, ctx);
+      if (isBoxSelectedByLasso(box, polygon, polyBounds, 'text')) {
+        textIds.push(item.id);
+      }
     }
   }
 
   const imageIds: string[] = [];
-  for (const img of page.images) {
-    const box: LassoBounds = {
-      x: img.x,
-      y: img.y,
-      width: img.width,
-      height: img.height,
-    };
-    if (isBoxSelectedByLasso(box, polygon, polyBounds)) {
-      imageIds.push(img.id);
+  if (layers.images) {
+    for (const img of page.images) {
+      const box: LassoBounds = {
+        x: img.x,
+        y: img.y,
+        width: img.width,
+        height: img.height,
+      };
+      if (isBoxSelectedByLasso(box, polygon, polyBounds, 'image')) {
+        imageIds.push(img.id);
+      }
     }
   }
 
@@ -389,45 +512,204 @@ export function selectPageItemsInLasso(
   };
 }
 
+/**
+ * Extracts text spans from a text-based PDF background inside the user's lasso loop,
+ * sorted into natural reading order with clean word spacing & line breaks.
+ */
+export function selectPdfTextInLasso(
+  page: CanvasPage,
+  polygon: readonly LassoPoint[]
+): PdfLassoSelection | null {
+  const spans = page.backgroundImage?.textLayer;
+  if (!spans || spans.length === 0 || polygon.length < 3) return null;
+  const polyBounds = getPolygonBounds(polygon);
+  if (!polyBounds || (polyBounds.width < 6 && polyBounds.height < 6)) {
+    return null;
+  }
+
+  const matched: PdfTextSpan[] = [];
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  for (const span of spans) {
+    if (!span.str) continue;
+    const box: LassoBounds = {
+      x: span.x,
+      y: span.y,
+      width: Math.max(2, span.width),
+      height: Math.max(4, span.height),
+    };
+    if (!boundsOverlap(box, polyBounds)) continue;
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+    const inside =
+      isPointInPolygon({ x: cx, y: cy }, polygon) ||
+      isPointInPolygon({ x: box.x + box.width * 0.25, y: cy }, polygon) ||
+      isPointInPolygon({ x: box.x + box.width * 0.75, y: cy }, polygon);
+    if (!inside) continue;
+
+    matched.push(span);
+    if (box.x < minX) minX = box.x;
+    if (box.y < minY) minY = box.y;
+    if (box.x + box.width > maxX) maxX = box.x + box.width;
+    if (box.y + box.height > maxY) maxY = box.y + box.height;
+  }
+
+  if (matched.length === 0) return null;
+
+  // Group into reading lines by Y center, then sort each line left-to-right
+  const sorted = [...matched].sort((a, b) => {
+    const tol = Math.max(a.fontSize, b.fontSize) * 0.55;
+    if (Math.abs(a.y - b.y) <= tol) {
+      return a.x - b.x;
+    }
+    return a.y - b.y;
+  });
+
+  const lines: PdfTextSpan[][] = [];
+  for (const span of sorted) {
+    const lastLine = lines[lines.length - 1];
+    if (!lastLine) {
+      lines.push([span]);
+      continue;
+    }
+    const ref = lastLine[0];
+    const tol = Math.max(ref.fontSize, span.fontSize) * 0.55;
+    if (Math.abs(span.y - ref.y) <= tol) {
+      lastLine.push(span);
+    } else {
+      lines.push([span]);
+    }
+  }
+
+  const textLines = lines
+    .map((line) => {
+      line.sort((a, b) => a.x - b.x);
+      let lineText = '';
+      for (let i = 0; i < line.length; i++) {
+        const curr = line[i];
+        if (i > 0) {
+          const prev = line[i - 1];
+          const gap = curr.x - (prev.x + prev.width);
+          const alreadySpaced = /\s$/.test(lineText) || /^\s/.test(curr.str);
+          if (!alreadySpaced && gap > Math.max(prev.fontSize, curr.fontSize) * 0.16) {
+            lineText += ' ';
+          }
+        }
+        lineText += curr.str;
+      }
+      return lineText.trim();
+    })
+    .filter((l) => l.length > 0);
+
+  const text = textLines.join('\n').trim();
+  if (!text) return null;
+
+  const pad = 4;
+  return {
+    pageId: page.id,
+    spans: matched,
+    text,
+    bounds: {
+      x: minX - pad,
+      y: minY - pad,
+      width: Math.max(24, maxX - minX + pad * 2),
+      height: Math.max(18, maxY - minY + pad * 2),
+    },
+  };
+}
+
+/** Extracts plain text from any CanvasTextItems inside a LassoSelection (in top-to-bottom order) */
+export function extractSelectedPlainText(
+  page: CanvasPage,
+  selection: LassoSelection
+): string {
+  if (selection.textIds.length === 0) return '';
+  const textSet = new Set(selection.textIds);
+  const items = page.texts
+    .filter((t) => textSet.has(t.id) && t.text.trim().length > 0)
+    .sort((a, b) => (Math.abs(a.y - b.y) < 12 ? a.x - b.x : a.y - b.y));
+  return items.map((t) => t.text.trim()).join('\n\n');
+}
+
 /** Tap-to-select a single topmost object when the user taps without drawing a loop */
 export function selectPageItemAtPoint(
   page: CanvasPage,
   pt: LassoPoint,
   ctx: CanvasRenderingContext2D | null,
-  tolerance = 10
+  tolerance = 10,
+  layers: LassoLayerFilter = DEFAULT_LASSO_LAYERS
 ): LassoSelection | null {
-  if (ctx) {
+  if (layers.texts) {
+    const textPad = Math.max(tolerance, 12);
     for (let i = page.texts.length - 1; i >= 0; i--) {
-      if (isPointHittingText(ctx, pt, page.texts[i], tolerance)) {
+      const item = page.texts[i];
+      if (!item.text) continue;
+      if (ctx) {
+        if (isPointHittingText(ctx, pt, item, textPad)) {
+          return {
+            pageId: page.id,
+            strokeIds: [],
+            textIds: [item.id],
+            imageIds: [],
+          };
+        }
+      } else {
+        const box = getTextItemBounds(item, null);
+        if (
+          pt.x >= box.x - textPad &&
+          pt.x <= box.x + box.width + textPad &&
+          pt.y >= box.y - textPad &&
+          pt.y <= box.y + box.height + textPad
+        ) {
+          return {
+            pageId: page.id,
+            strokeIds: [],
+            textIds: [item.id],
+            imageIds: [],
+          };
+        }
+      }
+    }
+  }
+
+  if (layers.strokes || layers.highlighter) {
+    for (let i = page.strokes.length - 1; i >= 0; i--) {
+      const stroke = page.strokes[i];
+      const isHi = stroke.tool === 'highlighter';
+      if (isHi && !layers.highlighter) continue;
+      if (!isHi && !layers.strokes) continue;
+      if (isPointHittingStroke(pt, stroke, tolerance)) {
         return {
           pageId: page.id,
-          strokeIds: [],
-          textIds: [page.texts[i].id],
+          strokeIds: [stroke.id],
+          textIds: [],
           imageIds: [],
         };
       }
     }
   }
 
-  for (let i = page.strokes.length - 1; i >= 0; i--) {
-    if (isPointHittingStroke(pt, page.strokes[i], tolerance)) {
-      return {
-        pageId: page.id,
-        strokeIds: [page.strokes[i].id],
-        textIds: [],
-        imageIds: [],
-      };
-    }
-  }
-
-  for (let i = page.images.length - 1; i >= 0; i--) {
-    if (isPointHittingImage(pt, page.images[i])) {
-      return {
-        pageId: page.id,
-        strokeIds: [],
-        textIds: [],
-        imageIds: [page.images[i].id],
-      };
+  if (layers.images) {
+    const imgPad = 4;
+    for (let i = page.images.length - 1; i >= 0; i--) {
+      const img = page.images[i];
+      if (
+        isPointHittingImage(pt, img) ||
+        (pt.x >= img.x - imgPad &&
+          pt.x <= img.x + img.width + imgPad &&
+          pt.y >= img.y - imgPad &&
+          pt.y <= img.y + img.height + imgPad)
+      ) {
+        return {
+          pageId: page.id,
+          strokeIds: [],
+          textIds: [],
+          imageIds: [img.id],
+        };
+      }
     }
   }
 

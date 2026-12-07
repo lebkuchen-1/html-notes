@@ -1,12 +1,19 @@
-import { createSignal, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show } from 'solid-js';
+import type { CanvasImageItem } from '../types';
+import type { PdfLassoSelection } from '../utils/lasso';
 import { ColorPickerPopover } from './ColorPickerPopover';
 import {
+  IconBringFront,
   IconCheck,
   IconCopy,
+  IconImage,
   IconPalette,
   IconPlus,
   IconScissors,
+  IconSendBack,
+  IconText,
   IconTrash,
+  IconX,
 } from './Icons';
 
 export type LassoResizeCorner = 'nw' | 'ne' | 'sw' | 'se';
@@ -27,9 +34,20 @@ interface CanvasLassoOverlayProps {
   widthPx: number;
   heightPx: number;
   itemCount: number;
+  strokeCount?: number;
+  textCount?: number;
+  imageCount?: number;
   hasColorableItems: boolean;
   paperIsDark: boolean;
   isTransforming: boolean;
+  singleSelectedImage?: CanvasImageItem | null;
+  multiImagesOnPage?: boolean;
+  onEditSingleText?: () => void;
+  onImageOpacityStart?: () => void;
+  onImageOpacityLive?: (opacity: number) => void;
+  onImageOpacityCommit?: (opacity: number) => void;
+  onImageBringFront?: () => void;
+  onImageSendBack?: () => void;
   onStartMove: (e: PointerEvent) => void;
   onStartResize: (corner: LassoResizeCorner, e: PointerEvent) => void;
   onMoveTransform: (e: PointerEvent) => void;
@@ -44,8 +62,38 @@ interface CanvasLassoOverlayProps {
 
 export function CanvasLassoOverlay(props: CanvasLassoOverlayProps) {
   const [colorPickerOpen, setColorPickerOpen] = createSignal(false);
+  const [imageMenuOpen, setImageMenuOpen] = createSignal(false);
 
   const placeBarBelow = () => props.topPx < 54;
+
+  const isSingleText = () =>
+    (props.textCount ?? 0) === 1 &&
+    (props.strokeCount ?? 0) === 0 &&
+    (props.imageCount ?? 0) === 0;
+
+  const isSingleImage = () =>
+    (props.imageCount ?? 0) === 1 &&
+    (props.strokeCount ?? 0) === 0 &&
+    (props.textCount ?? 0) === 0 &&
+    Boolean(props.singleSelectedImage);
+
+  const countLabel = createMemo(() => {
+    if (isSingleText()) return '1 Text';
+    if (isSingleImage()) return '1 Bild';
+    return props.itemCount === 1 ? '1 Element' : `${props.itemCount} Elemente`;
+  });
+
+  const countTooltip = createMemo(() => {
+    const parts: string[] = [];
+    const sc = props.strokeCount ?? 0;
+    const tc = props.textCount ?? 0;
+    const ic = props.imageCount ?? 0;
+    if (sc > 0) parts.push(sc === 1 ? '1 Strich/Form' : `${sc} Striche/Formen`);
+    if (tc > 0) parts.push(tc === 1 ? '1 Text' : `${tc} Texte`);
+    if (ic > 0) parts.push(ic === 1 ? '1 Bild' : `${ic} Bilder`);
+    const breakdown = parts.length > 0 ? `${parts.join(' · ')} — ` : '';
+    return `${breakdown}zum Verschieben in den Rahmen ziehen`;
+  });
 
   return (
     <div
@@ -61,6 +109,13 @@ export function CanvasLassoOverlay(props: CanvasLassoOverlayProps) {
       onPointerMove={props.onMoveTransform}
       onPointerUp={props.onEndTransform}
       onPointerCancel={props.onEndTransform}
+      onDblClick={(e) => {
+        if (isSingleText() && props.onEditSingleText) {
+          e.preventDefault();
+          e.stopPropagation();
+          props.onEditSingleText();
+        }
+      }}
       onContextMenu={(e) => e.preventDefault()}
     >
       {/* Floating Action Bar (hidden subtly while actively dragging/resizing) */}
@@ -70,16 +125,47 @@ export function CanvasLassoOverlay(props: CanvasLassoOverlayProps) {
           classList={{ 'is-below': placeBarBelow() }}
           onPointerDown={(e) => e.stopPropagation()}
         >
-          <span class="clb-count" title="Ausgewählte Elemente — zum Verschieben in den Rahmen ziehen">
-            {props.itemCount === 1 ? '1 Element' : `${props.itemCount} Elemente`}
+          <span class="clb-count" title={countTooltip()}>
+            {countLabel()}
           </span>
+
+          <Show when={isSingleText() && props.onEditSingleText}>
+            <button
+              type="button"
+              class="ctb-btn"
+              onClick={() => props.onEditSingleText?.()}
+              title="Text bearbeiten (oder Doppelklick)"
+              aria-label="Text bearbeiten"
+            >
+              <IconText size={13} />
+            </button>
+          </Show>
+
+          <Show when={isSingleImage()}>
+            <button
+              type="button"
+              class="ctb-btn"
+              classList={{ 'is-active': imageMenuOpen() }}
+              onClick={() => {
+                setColorPickerOpen(false);
+                setImageMenuOpen((v) => !v);
+              }}
+              title="Bild-Optionen (Deckkraft & Reihenfolge)"
+              aria-label="Bild-Optionen"
+            >
+              <IconImage size={13} />
+            </button>
+          </Show>
 
           <Show when={props.hasColorableItems}>
             <button
               type="button"
               class="ctb-btn"
               classList={{ 'is-active': colorPickerOpen() }}
-              onClick={() => setColorPickerOpen((v) => !v)}
+              onClick={() => {
+                setImageMenuOpen(false);
+                setColorPickerOpen((v) => !v);
+              }}
               title="Ausgewählte Striche & Texte umfärben"
               aria-label="Umfärben"
             >
@@ -136,6 +222,51 @@ export function CanvasLassoOverlay(props: CanvasLassoOverlayProps) {
           >
             <IconCheck size={13} />
           </button>
+
+          {/* Compact inline image options popover (Deckkraft + Vordergrund/Hintergrund) */}
+          <Show when={isSingleImage() && imageMenuOpen() && props.singleSelectedImage}>
+            {(img) => (
+              <div class="lasso-color-popover lasso-image-popover" role="group" aria-label="Bild-Optionen">
+                <label class="cib-opacity" title="Deckkraft anpassen">
+                  <span>{Math.round(img().opacity * 100)}%</span>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={1}
+                    step={0.05}
+                    value={img().opacity}
+                    onPointerDown={() => props.onImageOpacityStart?.()}
+                    onInput={(e) =>
+                      props.onImageOpacityLive?.(Number(e.currentTarget.value))
+                    }
+                    onChange={(e) =>
+                      props.onImageOpacityCommit?.(Number(e.currentTarget.value))
+                    }
+                  />
+                </label>
+                <Show when={props.multiImagesOnPage}>
+                  <button
+                    type="button"
+                    class="ctb-btn"
+                    onClick={() => props.onImageSendBack?.()}
+                    title="In den Hintergrund"
+                    aria-label="In den Hintergrund"
+                  >
+                    <IconSendBack size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    class="ctb-btn"
+                    onClick={() => props.onImageBringFront?.()}
+                    title="In den Vordergrund"
+                    aria-label="In den Vordergrund"
+                  >
+                    <IconBringFront size={13} />
+                  </button>
+                </Show>
+              </div>
+            )}
+          </Show>
 
           {/* Compact inline recolor palette row */}
           <Show when={props.hasColorableItems && colorPickerOpen()}>
@@ -212,6 +343,98 @@ export function CanvasLassoOverlay(props: CanvasLassoOverlayProps) {
         onPointerUp={props.onEndTransform}
         onPointerCancel={props.onEndTransform}
       />
+    </div>
+  );
+}
+
+interface CanvasPdfLassoOverlayProps {
+  selection: PdfLassoSelection;
+  scale: number;
+  offsetX?: number;
+  offsetY?: number;
+  onCopyText: () => void;
+  onInsertAsText: () => void;
+  onDismiss: () => void;
+}
+
+/** Highlights PDF text spans captured by a Lasso loop and offers 1-tap Copy or Insert as Canvas Text */
+export function CanvasPdfLassoOverlay(props: CanvasPdfLassoOverlayProps) {
+  const leftPx = () => props.selection.bounds.x * props.scale + (props.offsetX ?? 0);
+  const topPx = () => props.selection.bounds.y * props.scale + (props.offsetY ?? 0);
+  const widthPx = () => Math.max(24, props.selection.bounds.width * props.scale);
+  const heightPx = () => Math.max(18, props.selection.bounds.height * props.scale);
+  const placeBarBelow = () => topPx() < 54;
+
+  return (
+    <div
+      class="canvas-pdf-lasso-selection"
+      style={{
+        left: `${leftPx()}px`,
+        top: `${topPx()}px`,
+        width: `${widthPx()}px`,
+        height: `${heightPx()}px`,
+      }}
+      onPointerDown={(e) => e.stopPropagation()}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      {/* Individual span highlight boxes inside the captured bounding area */}
+      <For each={props.selection.spans}>
+        {(span) => (
+          <div
+            class="canvas-pdf-lasso-highlight"
+            style={{
+              left: `${(span.x - props.selection.bounds.x) * props.scale}px`,
+              top: `${(span.y - props.selection.bounds.y) * props.scale}px`,
+              width: `${Math.max(2, span.width * props.scale)}px`,
+              height: `${Math.max(4, span.height * props.scale)}px`,
+              transform:
+                span.angle && Math.abs(span.angle) > 0.3
+                  ? `rotate(${span.angle}deg)`
+                  : undefined,
+            }}
+          />
+        )}
+      </For>
+
+      <div
+        class="canvas-text-bar canvas-lasso-bar canvas-pdf-lasso-bar"
+        classList={{ 'is-below': placeBarBelow() }}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <span class="clb-count" title={props.selection.text}>
+          PDF-Text
+        </span>
+
+        <button
+          type="button"
+          class="ctb-btn ctb-text-btn"
+          onClick={() => props.onCopyText()}
+          title="PDF-Text in die Zwischenablage kopieren (Strg+C)"
+        >
+          <IconCopy size={13} />
+          <span>Kopieren</span>
+        </button>
+
+        <button
+          type="button"
+          class="ctb-btn"
+          onClick={() => props.onInsertAsText()}
+          title="Als bearbeitbares Textfeld auf der Seite einfügen"
+          aria-label="Als Textfeld einfügen"
+        >
+          <IconText size={13} />
+        </button>
+
+        <button
+          type="button"
+          class="ctb-btn"
+          onClick={() => props.onDismiss()}
+          title="Auswahl aufheben (Esc)"
+          aria-label="Schließen"
+        >
+          <IconX size={13} />
+        </button>
+      </div>
     </div>
   );
 }

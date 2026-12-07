@@ -13226,3 +13226,190 @@ body.is-sidebar-dragging * {
   border-color: var(--accent);
   color: #ffffff;
 }
+
+
+/* ==================== PDF TEXT LAYER & LASSO LAYER FILTER ==================== */
+
+.pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pdf-text-span {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  white-space: pre;
+  line-height: 1;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  color: transparent;
+  background: transparent;
+  pointer-events: auto;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+}
+
+.pdf-text-span::selection {
+  background: rgba(79, 70, 229, 0.28);
+  color: transparent;
+}
+
+.pdf-text-eol {
+  display: inline;
+  font-size: 0;
+  line-height: 0;
+  pointer-events: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pdf-selection-copy-btn {
+  position: absolute;
+  transform: translateX(-50%);
+  z-index: 30;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.22);
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pdf-selection-copy-btn:hover {
+    filter: brightness(1.08);
+  }
+}
+
+/* PDF Text Captured via Lasso */
+.canvas-pdf-lasso-selection {
+  position: absolute;
+  z-index: 23;
+  border: 1.5px dashed var(--accent);
+  border-radius: 6px;
+  background: rgba(79, 70, 229, 0.05);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.65), 0 0 0 3px var(--accent-soft);
+  pointer-events: auto;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.canvas-pdf-lasso-highlight {
+  position: absolute;
+  transform-origin: 0 0;
+  background: rgba(79, 70, 229, 0.22);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.canvas-pdf-lasso-bar {
+  white-space: nowrap;
+}
+
+.ctb-btn.ctb-text-btn {
+  width: auto;
+  padding: 0 8px;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ctb-btn.ctb-text-btn:hover {
+    background: var(--accent);
+    color: #ffffff;
+  }
+}
+
+/* Inline Image Options Popover inside Lasso Bar */
+.lasso-image-popover {
+  gap: 6px;
+  padding: 5px 8px;
+}
+
+/* Lasso Split-Button, Popover & Inline Layer Chips */
+.lasso-main-btn {
+  position: relative;
+}
+
+.lasso-popover {
+  width: 268px;
+  max-width: min(268px, calc(100vw - 24px));
+}
+
+.lasso-layer-toggle-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lasso-inline-layers {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+
+.lasso-layer-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface-alt);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.lasso-layer-chip.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 620;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .lasso-layer-chip:hover {
+    border-color: var(--text-muted);
+    color: var(--text-primary);
+  }
+  .lasso-layer-chip.is-active:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+}
+
+@media (max-width: 740px) {
+  .lasso-inline-layers .lasso-layer-chip {
+    display: none;
+  }
+}

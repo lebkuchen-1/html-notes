@@ -51,17 +51,24 @@ import {
   processImageFile,
 } from '../utils/imageImport';
 import {
+  countActiveLassoLayers,
+  DEFAULT_LASSO_LAYERS,
   deleteLassoSelection,
   duplicateLassoSelection,
   extractLassoClipboard,
+  extractSelectedPlainText,
   formatLassoCountLabel,
   getLassoClipboard,
   getLassoItemCount,
+  isLassoLayerFilterCustom,
   pasteLassoClipboard,
   recolorLassoSelection,
   setLassoClipboard,
+  type LassoLayerFilter,
   type LassoSelection,
+  type PdfLassoSelection,
 } from '../utils/lasso';
+import { copyPlainTextToClipboard } from './PdfTextLayer';
 import {
   extractPdfFilesFromTransfer,
   importFilesAsPages,
@@ -327,6 +334,25 @@ const LASER_MODE_KEY = 'solid-notes:laser-mode';
 const LASER_SIZE_KEY = 'solid-notes:laser-size';
 const LASER_FADE_KEY = 'solid-notes:laser-fade';
 const FIT_TO_WIDTH_KEY = 'solid-notes:fit-to-width';
+const LASSO_LAYERS_KEY = 'solid-notes:lasso-layers';
+
+function loadStoredLassoLayers(): LassoLayerFilter {
+  try {
+    const raw = localStorage.getItem(LASSO_LAYERS_KEY);
+    if (!raw) return { ...DEFAULT_LASSO_LAYERS };
+    const parsed = JSON.parse(raw) as Partial<LassoLayerFilter>;
+    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_LASSO_LAYERS };
+    const next: LassoLayerFilter = {
+      strokes: typeof parsed.strokes === 'boolean' ? parsed.strokes : true,
+      highlighter: typeof parsed.highlighter === 'boolean' ? parsed.highlighter : true,
+      texts: typeof parsed.texts === 'boolean' ? parsed.texts : true,
+      images: typeof parsed.images === 'boolean' ? parsed.images : true,
+    };
+    return countActiveLassoLayers(next) > 0 ? next : { ...DEFAULT_LASSO_LAYERS };
+  } catch {
+    return { ...DEFAULT_LASSO_LAYERS };
+  }
+}
 
 function loadStoredLaserMode(): LaserMode {
   try {
@@ -682,6 +708,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   };
 
   const [penMenuOpen, setPenMenuOpen] = createSignal<boolean>(false);
+  const [lassoMenuOpen, setLassoMenuOpen] = createSignal<boolean>(false);
   const [shapeMenuOpen, setShapeMenuOpen] = createSignal<boolean>(false);
   const [laserMenuOpen, setLaserMenuOpen] = createSignal<boolean>(false);
   const [moreToolsMenuOpen, setMoreToolsMenuOpen] = createSignal<boolean>(false);
@@ -715,6 +742,25 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   const [editingText, setEditingText] = createSignal<EditingTextState | null>(null);
   const [selectedImage, setSelectedImage] = createSignal<SelectedImageState | null>(null);
   const [lassoSelection, setLassoSelection] = createSignal<LassoSelection | null>(null);
+  const [pdfLassoSelection, setPdfLassoSelection] = createSignal<PdfLassoSelection | null>(null);
+  const [lassoLayers, setLassoLayers] = createSignal<LassoLayerFilter>(loadStoredLassoLayers());
+
+  createEffect(() => saveStorageValue(LASSO_LAYERS_KEY, JSON.stringify(lassoLayers())));
+
+  const toggleLassoLayer = (key: keyof LassoLayerFilter) => {
+    setLassoLayers((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      if (countActiveLassoLayers(next) === 0) {
+        props.store.showToast('Mindestens eine Ebene bleibt im Lasso aktiv');
+        return prev;
+      }
+      return next;
+    });
+  };
+
+  const resetLassoLayers = () => {
+    setLassoLayers({ ...DEFAULT_LASSO_LAYERS });
+  };
   const [occlusionDisplayMode, setOcclusionDisplayMode] =
     createSignal<OcclusionDisplayMode>('edit');
   const [selectedOcclusion, setSelectedOcclusion] =
@@ -1040,6 +1086,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   let zoomStageRef: HTMLDivElement | undefined;
   let infiniteHandle: InfiniteCanvasHandle | null = null;
   let penMenuRef: HTMLDivElement | undefined;
+  let lassoMenuRef: HTMLDivElement | undefined;
   let shapeMenuRef: HTMLDivElement | undefined;
   let laserMenuRef: HTMLDivElement | undefined;
   let moreToolsMenuRef: HTMLDivElement | undefined;
@@ -1567,10 +1614,12 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
         setEditingText(null);
         setSelectedImage(null);
         setLassoSelection(null);
+        setPdfLassoSelection(null);
         setOverviewOpen(false);
         setSizeMenuOpen(false);
         setPaperMenuOpen(false);
         setPenMenuOpen(false);
+        setLassoMenuOpen(false);
         setShapeMenuOpen(false);
         setLaserMenuOpen(false);
         setMoreToolsMenuOpen(false);
@@ -1589,11 +1638,13 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
         if (editingText()) commitEditingText();
         setSelectedImage(null);
         setLassoSelection(null);
+        setPdfLassoSelection(null);
         setSelectedOcclusion(null);
         setOverviewOpen(false);
         setSizeMenuOpen(false);
         setPaperMenuOpen(false);
         setPenMenuOpen(false);
+        setLassoMenuOpen(false);
         setShapeMenuOpen(false);
         setLaserMenuOpen(false);
         setMoreToolsMenuOpen(false);
@@ -1790,7 +1841,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       if (!el) return false;
       return Boolean(
         el.closest(
-          'button, input, select, textarea, label, a, summary, [role="button"], [role="tab"], .canvas-text-overlay, .canvas-image-selection, .canvas-lasso-selection, .canvas-occlusion-box, .canvas-occlusion-bar, .occ-practice-peek-btn, .occ-practice-grade-btn, .occ-practice-corner-controls, .canvas-ruler, .paper-popover, .present-hud, .present-reveal-trigger'
+          'button, input, select, textarea, label, a, summary, [role="button"], [role="tab"], .canvas-text-overlay, .canvas-image-selection, .canvas-lasso-selection, .pdf-text-span, .pdf-selection-copy-btn, .canvas-pdf-lasso-selection, .canvas-occlusion-box, .canvas-occlusion-bar, .occ-practice-peek-btn, .occ-practice-grade-btn, .occ-practice-corner-controls, .canvas-ruler, .paper-popover, .present-hud, .present-reveal-trigger'
         )
       );
     };
@@ -2468,6 +2519,10 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     const data = extractLassoClipboard(ctx.page, ctx.sel, measureCtx);
     if (!data) return;
     setLassoClipboard(data);
+    const plainText = extractSelectedPlainText(ctx.page, ctx.sel);
+    if (plainText) {
+      void copyPlainTextToClipboard(plainText);
+    }
     props.store.showToast(`${formatLassoCountLabel(getLassoItemCount(ctx.sel))} kopiert`);
   };
 
@@ -2479,10 +2534,44 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     const data = extractLassoClipboard(ctx.page, ctx.sel, measureCtx);
     if (!data) return;
     setLassoClipboard(data);
+    const plainText = extractSelectedPlainText(ctx.page, ctx.sel);
+    if (plainText) {
+      void copyPlainTextToClipboard(plainText);
+    }
     const nextSnapshot = deleteLassoSelection(ctx.page, ctx.sel);
     setLassoSelection(null);
     props.store.commitCanvasSnapshot(nextSnapshot, undefined, ctx.page.id);
     props.store.showToast(`${formatLassoCountLabel(count)} ausgeschnitten`);
+  };
+
+  const handleCopyPdfLassoText = () => {
+    const pdfSel = pdfLassoSelection();
+    if (!pdfSel) return;
+    void copyPlainTextToClipboard(pdfSel.text).then((ok) => {
+      if (ok) {
+        props.store.showToast('PDF-Text kopiert');
+      }
+    });
+  };
+
+  const handleInsertPdfLassoAsText = () => {
+    const pdfSel = pdfLassoSelection();
+    const targetPage = pdfSel ? pages().find((p) => p.id === pdfSel.pageId) : undefined;
+    if (!pdfSel || !targetPage) return;
+    const item: CanvasTextItem = {
+      id: generateId(),
+      x: Math.max(12, Math.round(pdfSel.bounds.x)),
+      y: Math.max(12, Math.round(pdfSel.bounds.y)),
+      text: pdfSel.text,
+      color: penColor(),
+      fontSize: textFontSize(),
+      fontFamily: textFontFamily(),
+      bold: textBold(),
+      maxWidth: Math.max(200, Math.round(pdfSel.bounds.width + 24)),
+    };
+    setPdfLassoSelection(null);
+    setEditingText({ pageId: targetPage.id, item });
+    props.store.showToast('PDF-Text als Textfeld eingefügt');
   };
 
   const handleLassoPaste = () => {
@@ -2515,6 +2604,9 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
       if (penMenuOpen() && penMenuRef && !penMenuRef.contains(e.target as Node)) {
         setPenMenuOpen(false);
       }
+      if (lassoMenuOpen() && lassoMenuRef && !lassoMenuRef.contains(e.target as Node)) {
+        setLassoMenuOpen(false);
+      }
       if (shapeMenuOpen() && shapeMenuRef && !shapeMenuRef.contains(e.target as Node)) {
         setShapeMenuOpen(false);
       }
@@ -2541,6 +2633,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
           return;
         }
         if (penMenuOpen()) setPenMenuOpen(false);
+        if (lassoMenuOpen()) setLassoMenuOpen(false);
         if (shapeMenuOpen()) setShapeMenuOpen(false);
         if (laserMenuOpen()) setLaserMenuOpen(false);
         if (moreToolsMenuOpen()) setMoreToolsMenuOpen(false);
@@ -2550,6 +2643,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
         if (selectedImage()) setSelectedImage(null);
         if (selectedOcclusion()) setSelectedOcclusion(null);
         if (lassoSelection()) setLassoSelection(null);
+        if (pdfLassoSelection()) setPdfLassoSelection(null);
         if (tool() === 'scribble') exitScribbleMode();
       }
 
@@ -2663,6 +2757,10 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
             handleLassoDuplicate();
             return;
           }
+        } else if (pdfLassoSelection() && key === 'c') {
+          e.preventDefault();
+          handleCopyPdfLassoText();
+          return;
         }
       }
     };
@@ -2819,6 +2917,8 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     }
     if (nextTool !== 'lasso') {
       setLassoSelection(null);
+      setPdfLassoSelection(null);
+      setLassoMenuOpen(false);
     }
 
     setTool(nextTool);
@@ -2860,6 +2960,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
   const toggleRuler = () => {
     const currentlyVisible = rulerState().visible;
     setPenMenuOpen(false);
+    setLassoMenuOpen(false);
     setShapeMenuOpen(false);
     setLaserMenuOpen(false);
     setMoreToolsMenuOpen(false);
@@ -2960,6 +3061,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
     if (editingText()) commitEditingText();
     if (!note() || !page()) return;
     setPenMenuOpen(false);
+    setLassoMenuOpen(false);
     setShapeMenuOpen(false);
     setLaserMenuOpen(false);
     setMoreToolsMenuOpen(false);
@@ -3254,6 +3356,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                   }
                 }}
                 onClick={() => {
+                  setLassoMenuOpen(false);
                   setShapeMenuOpen(false);
                   setLaserMenuOpen(false);
                   setMoreToolsMenuOpen(false);
@@ -3474,20 +3577,175 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
             <IconEraser size={15} />
           </button>
 
-          {/* Lasso */}
-          <button
-            type="button"
-            class="tool-btn"
-            classList={{ 'is-active': tool() === 'lasso' }}
-            onPointerDown={(e) => {
-              if (tool() === 'scribble' || editingText()) e.preventDefault();
-            }}
-            onClick={() => selectTool('lasso')}
-            title="Lasso (Einkreisen, Verschieben & Skalieren)"
-            aria-label="Lasso"
-          >
-            <IconLasso size={15} />
-          </button>
+          {/* Lasso Split-Button + Ebenenauswahl Popover */}
+          <div class="paper-menu-anchor lasso-menu-anchor" ref={lassoMenuRef}>
+            <div
+              class="shape-tool-group lasso-tool-group"
+              classList={{
+                'is-shape-active': tool() === 'lasso',
+                'has-filter-active': isLassoLayerFilterCustom(lassoLayers()),
+              }}
+              role="group"
+              aria-label="Lasso"
+            >
+              <button
+                type="button"
+                class="tool-btn shape-main-btn lasso-main-btn"
+                classList={{ 'is-active': tool() === 'lasso' }}
+                onPointerDown={(e) => {
+                  if (tool() === 'scribble' || editingText()) e.preventDefault();
+                }}
+                onClick={() => {
+                  if (tool() === 'lasso') {
+                    setPenMenuOpen(false);
+                    setShapeMenuOpen(false);
+                    setLaserMenuOpen(false);
+                    setMoreToolsMenuOpen(false);
+                    setPaperMenuOpen(false);
+                    setSizeMenuOpen(false);
+                    setLassoMenuOpen((v) => !v);
+                  } else {
+                    setLassoMenuOpen(false);
+                    selectTool('lasso');
+                  }
+                }}
+                title={
+                  tool() === 'lasso'
+                    ? 'Lasso aktiv — nochmal tippen für Ebenenauswahl'
+                    : 'Lasso (Einkreisen, Texte & Bilder auswählen, Verschieben & Skalieren)'
+                }
+                aria-label="Lasso"
+                aria-pressed={tool() === 'lasso'}
+              >
+                <IconLasso size={15} />
+                <Show when={isLassoLayerFilterCustom(lassoLayers())}>
+                  <span class="tool-active-dot" aria-hidden="true" />
+                </Show>
+              </button>
+              <button
+                type="button"
+                class="pen-options-trigger shape-options-trigger"
+                classList={{ 'is-open': lassoMenuOpen() }}
+                onPointerDown={(e) => {
+                  if (tool() === 'scribble' || editingText()) e.preventDefault();
+                }}
+                onClick={() => {
+                  setPenMenuOpen(false);
+                  setShapeMenuOpen(false);
+                  setLaserMenuOpen(false);
+                  setMoreToolsMenuOpen(false);
+                  setPaperMenuOpen(false);
+                  setSizeMenuOpen(false);
+                  if (tool() !== 'lasso') selectTool('lasso');
+                  setLassoMenuOpen((v) => !v);
+                }}
+                title="Lasso-Ebenen auswählen (Stift & Formen, Textmarker, Texte, Bilder)"
+                aria-label="Lasso-Ebenen öffnen"
+                aria-expanded={lassoMenuOpen()}
+              >
+                <IconChevronDown size={12} />
+              </button>
+            </div>
+
+            <Show when={lassoMenuOpen()}>
+              <div
+                class="paper-popover shape-popover lasso-popover"
+                role="dialog"
+                aria-label="Lasso-Ebenen auswählen"
+              >
+                <div class="paper-popover-header">
+                  <span>Lasso-Ebenen</span>
+                  <div class="pen-popover-head-actions">
+                    <Show when={isLassoLayerFilterCustom(lassoLayers())}>
+                      <button
+                        type="button"
+                        class="icon-btn-xs"
+                        onClick={resetLassoLayers}
+                        title="Alle Ebenen wieder aktivieren"
+                        aria-label="Alle Ebenen aktivieren"
+                      >
+                        <IconRotateCcw size={13} />
+                      </button>
+                    </Show>
+                    <button
+                      type="button"
+                      class="icon-btn-xs"
+                      onClick={() => setLassoMenuOpen(false)}
+                      aria-label="Schließen"
+                    >
+                      <IconX size={14} />
+                    </button>
+                  </div>
+                </div>
+
+                <div class="lasso-layer-toggle-list">
+                  <label class="shape-toggle-row">
+                    <span class="shape-toggle-text">
+                      <span class="shape-toggle-label">Stift &amp; Formen</span>
+                      <span class="shape-toggle-sub">Handschrift &amp; geometrische Formen</span>
+                    </span>
+                    <span class="toggle-switch">
+                      <input
+                        type="checkbox"
+                        checked={lassoLayers().strokes}
+                        onChange={() => toggleLassoLayer('strokes')}
+                      />
+                      <span class="toggle-slider" />
+                    </span>
+                  </label>
+
+                  <label class="shape-toggle-row">
+                    <span class="shape-toggle-text">
+                      <span class="shape-toggle-label">Textmarker</span>
+                      <span class="shape-toggle-sub">Markierungen im Hintergrund</span>
+                    </span>
+                    <span class="toggle-switch">
+                      <input
+                        type="checkbox"
+                        checked={lassoLayers().highlighter}
+                        onChange={() => toggleLassoLayer('highlighter')}
+                      />
+                      <span class="toggle-slider" />
+                    </span>
+                  </label>
+
+                  <label class="shape-toggle-row">
+                    <span class="shape-toggle-text">
+                      <span class="shape-toggle-label">Texte</span>
+                      <span class="shape-toggle-sub">Textfelder &amp; PDF-Text kopieren</span>
+                    </span>
+                    <span class="toggle-switch">
+                      <input
+                        type="checkbox"
+                        checked={lassoLayers().texts}
+                        onChange={() => toggleLassoLayer('texts')}
+                      />
+                      <span class="toggle-slider" />
+                    </span>
+                  </label>
+
+                  <label class="shape-toggle-row">
+                    <span class="shape-toggle-text">
+                      <span class="shape-toggle-label">Bilder</span>
+                      <span class="shape-toggle-sub">Eingefügte Bilder verschieben &amp; skalieren</span>
+                    </span>
+                    <span class="toggle-switch">
+                      <input
+                        type="checkbox"
+                        checked={lassoLayers().images}
+                        onChange={() => toggleLassoLayer('images')}
+                      />
+                      <span class="toggle-slider" />
+                    </span>
+                  </label>
+                </div>
+
+                <div class="pen-ballpoint-hint">
+                  Tippe ein Textfeld oder Bild zum Bearbeiten an oder kreise PDF-Text zum Kopieren ein.
+                </div>
+              </div>
+            </Show>
+          </div>
 
           {/* Grouped Geometric Shapes Split-Button + Popover (Linie, Pfeil, Rechteck, Ellipse) */}
           <div class="paper-menu-anchor shape-menu-anchor" ref={shapeMenuRef}>
@@ -3509,6 +3767,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                 onClick={() => {
                   if (isShapeTool(tool())) {
                     setPenMenuOpen(false);
+                    setLassoMenuOpen(false);
                     setLaserMenuOpen(false);
                     setMoreToolsMenuOpen(false);
                     setPaperMenuOpen(false);
@@ -3545,6 +3804,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                 }}
                 onClick={() => {
                   setPenMenuOpen(false);
+                  setLassoMenuOpen(false);
                   setLaserMenuOpen(false);
                   setMoreToolsMenuOpen(false);
                   setPaperMenuOpen(false);
@@ -3727,6 +3987,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                 onClick={() => {
                   if (tool() === 'laser') {
                     setPenMenuOpen(false);
+                    setLassoMenuOpen(false);
                     setShapeMenuOpen(false);
                     setMoreToolsMenuOpen(false);
                     setPaperMenuOpen(false);
@@ -3760,6 +4021,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                 }}
                 onClick={() => {
                   setPenMenuOpen(false);
+                  setLassoMenuOpen(false);
                   setShapeMenuOpen(false);
                   setMoreToolsMenuOpen(false);
                   setPaperMenuOpen(false);
@@ -3883,6 +4145,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
               }}
               onClick={() => {
                 setPenMenuOpen(false);
+                setLassoMenuOpen(false);
                 setShapeMenuOpen(false);
                 setLaserMenuOpen(false);
                 setPaperMenuOpen(false);
@@ -3936,7 +4199,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                     }}
                   >
                     <IconPointer size={15} />
-                    <span class="mt-item-label">Auswählen &amp; Bilder bewegen</span>
+                    <span class="mt-item-label">Auswählen (PDF-Text, Text &amp; Bilder)</span>
                   </button>
 
                   <button
@@ -4059,20 +4322,58 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
 
         <div class="toolbar-divider" />
 
-        {/* Contextual Controls (ONLY shown when Lasso clipboard, Scribble, or Occlusion tool is active) */}
-        <Show when={tool() === 'lasso' && getLassoClipboard()}>
-          <div class="toolbar-group">
+        {/* Contextual Controls (Lasso layers + clipboard paste, Scribble, or Occlusion) */}
+        <Show when={tool() === 'lasso'}>
+          <div class="toolbar-group lasso-inline-layers" role="group" aria-label="Lasso-Ebenen">
             <button
               type="button"
-              class="tool-pill"
-              onClick={() => handleLassoPaste()}
-              title="Kopierte Lasso-Auswahl auf dieser Seite einfügen (Strg+V)"
+              class="lasso-layer-chip"
+              classList={{ 'is-active': lassoLayers().strokes }}
+              onClick={() => toggleLassoLayer('strokes')}
+              title="Stift & Formen im Lasso ein-/ausschließen"
             >
-              <IconClipboardPaste size={14} />
-              <span>Einfügen</span>
+              Stift &amp; Formen
             </button>
+            <button
+              type="button"
+              class="lasso-layer-chip"
+              classList={{ 'is-active': lassoLayers().highlighter }}
+              onClick={() => toggleLassoLayer('highlighter')}
+              title="Textmarker im Lasso ein-/ausschließen"
+            >
+              Textmarker
+            </button>
+            <button
+              type="button"
+              class="lasso-layer-chip"
+              classList={{ 'is-active': lassoLayers().texts }}
+              onClick={() => toggleLassoLayer('texts')}
+              title="Texte & PDF-Text im Lasso ein-/ausschließen"
+            >
+              Texte
+            </button>
+            <button
+              type="button"
+              class="lasso-layer-chip"
+              classList={{ 'is-active': lassoLayers().images }}
+              onClick={() => toggleLassoLayer('images')}
+              title="Bilder im Lasso ein-/ausschließen"
+            >
+              Bilder
+            </button>
+            <Show when={getLassoClipboard()}>
+              <button
+                type="button"
+                class="tool-pill"
+                onClick={() => handleLassoPaste()}
+                title="Kopierte Lasso-Auswahl auf dieser Seite einfügen (Strg+V)"
+              >
+                <IconClipboardPaste size={14} />
+                <span>Einfügen</span>
+              </button>
+            </Show>
           </div>
-          <div class="toolbar-divider" />
+          <div class="toolbar-divider lasso-inline-divider" />
         </Show>
 
         <Show when={tool() === 'scribble'}>
@@ -4180,6 +4481,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
               resetTitle={`Ausgewählte Farbe auf ${selectedSlotDefault().label} zurücksetzen`}
               onOpen={() => {
                 setPenMenuOpen(false);
+                setLassoMenuOpen(false);
                 setShapeMenuOpen(false);
                 setLaserMenuOpen(false);
                 setMoreToolsMenuOpen(false);
@@ -4987,6 +5289,8 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                 editingText={editingText()}
                 selectedImage={selectedImage()}
                 lassoSelection={lassoSelection()}
+                lassoLayers={lassoLayers()}
+                pdfLassoSelection={pdfLassoSelection()}
                 occlusionDisplayMode={occlusionDisplayMode()}
                 selectedOcclusion={selectedOcclusion()}
                 revealedOcclusionIds={revealedOcclusionIds()}
@@ -5009,6 +5313,9 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                 onExitScribble={() => exitScribbleMode()}
                 onSetSelectedImage={setSelectedImage}
                 onSetLassoSelection={setLassoSelection}
+                onSetPdfLassoSelection={setPdfLassoSelection}
+                onCopyPdfLassoText={handleCopyPdfLassoText}
+                onInsertPdfLassoAsText={handleInsertPdfLassoAsText}
                 onCopyLasso={handleLassoCopy}
                 onCutLasso={handleLassoCut}
                 onDuplicateLasso={handleLassoDuplicate}
@@ -5063,6 +5370,7 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
               if (editingText()) commitEditingText();
               if (selectedImage()) setSelectedImage(null);
               if (lassoSelection()) setLassoSelection(null);
+              if (pdfLassoSelection()) setPdfLassoSelection(null);
             }
           }}
         >
@@ -5113,6 +5421,8 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                   editingText={editingText()}
                   selectedImage={selectedImage()}
                   lassoSelection={lassoSelection()}
+                  lassoLayers={lassoLayers()}
+                  pdfLassoSelection={pdfLassoSelection()}
                   occlusionDisplayMode={occlusionDisplayMode()}
                   selectedOcclusion={selectedOcclusion()}
                   revealedOcclusionIds={revealedOcclusionIds()}
@@ -5135,6 +5445,9 @@ export function DrawingCanvas(props: DrawingCanvasProps) {
                   onExitScribble={() => exitScribbleMode()}
                   onSetSelectedImage={setSelectedImage}
                   onSetLassoSelection={setLassoSelection}
+                  onSetPdfLassoSelection={setPdfLassoSelection}
+                  onCopyPdfLassoText={handleCopyPdfLassoText}
+                  onInsertPdfLassoAsText={handleInsertPdfLassoAsText}
                   onCopyLasso={handleLassoCopy}
                   onCutLasso={handleLassoCut}
                   onDuplicateLasso={handleLassoDuplicate}

@@ -1,4 +1,4 @@
-import { DEFAULT_PAPER_CONFIG, type CanvasPage } from '../types';
+import { DEFAULT_PAPER_CONFIG, type CanvasPage, type PdfTextSpan } from '../types';
 import { processImageFile } from './imageImport';
 import { clampPageHeight, clampPageWidth, generateId } from './storage';
 
@@ -68,6 +68,103 @@ function computeLogicalPageSize(naturalW: number, naturalH: number): {
   };
 }
 
+function round1(v: number): number {
+  return Math.round(v * 10) / 10;
+}
+
+interface PdfRawTextItem {
+  str?: string;
+  transform?: number[];
+  width?: number;
+  height?: number;
+  hasEOL?: boolean;
+}
+
+/**
+ * Extracts selectable/copyable text spans from a PDF.js page into logical canvas page coordinates.
+ * Preserves exact positions, font sizes, optional rotation angles, and end-of-line markers.
+ */
+async function extractPdfPageTextLayer(
+  pdfjsLib: Awaited<ReturnType<typeof getPdfJs>>,
+  pdfPage: {
+    getTextContent: () => Promise<{ items: unknown[] }>;
+  },
+  baseViewport: { width: number; height: number; transform: number[] },
+  logicalWidth: number,
+  logicalHeight: number
+): Promise<PdfTextSpan[] | undefined> {
+  try {
+    const content = await pdfPage.getTextContent();
+    if (!content?.items || content.items.length === 0) return undefined;
+
+    const scaleX = logicalWidth / Math.max(1, baseViewport.width);
+    const scaleY = logicalHeight / Math.max(1, baseViewport.height);
+    const spans: PdfTextSpan[] = [];
+
+    for (const raw of content.items) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = raw as PdfRawTextItem;
+      const str = typeof item.str === 'string' ? item.str : '';
+
+      if (str.length === 0) {
+        if (item.hasEOL && spans.length > 0) {
+          spans[spans.length - 1].hasEOL = true;
+        }
+        continue;
+      }
+
+      if (!Array.isArray(item.transform) || item.transform.length < 6) continue;
+      const tx = pdfjsLib.Util.transform(baseViewport.transform, item.transform);
+      const fontHeightBase =
+        Math.hypot(tx[2], tx[3]) ||
+        Math.hypot(tx[0], tx[1]) ||
+        (typeof item.height === 'number' && item.height > 0 ? item.height : 12);
+
+      const angleRad = Math.atan2(tx[1], tx[0]);
+      const angleDeg = (angleRad * 180) / Math.PI;
+      const fontSize = Math.max(4, fontHeightBase * scaleY);
+      const height = Math.max(
+        fontSize,
+        (typeof item.height === 'number' && item.height > 0 ? item.height : fontHeightBase) * scaleY
+      );
+      const width = Math.max(
+        1,
+        typeof item.width === 'number' && item.width > 0
+          ? item.width * scaleX
+          : str.length * fontSize * 0.5
+      );
+
+      const baselineX = tx[4] * scaleX;
+      const baselineY = tx[5] * scaleY;
+      const ascent = fontSize * 0.85;
+      const x = baselineX + Math.sin(angleRad) * ascent;
+      const y = baselineY - Math.cos(angleRad) * ascent;
+
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+
+      const span: PdfTextSpan = {
+        str,
+        x: round1(x),
+        y: round1(y),
+        width: round1(width),
+        height: round1(height),
+        fontSize: round1(fontSize),
+      };
+      if (Math.abs(angleDeg) > 0.5) {
+        span.angle = round1(angleDeg);
+      }
+      if (item.hasEOL) {
+        span.hasEOL = true;
+      }
+      spans.push(span);
+    }
+
+    return spans.length > 0 ? spans : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function importPdfAsPages(
   file: File,
   onProgress?: (pageNum: number, totalPages: number) => void
@@ -95,6 +192,15 @@ export async function importPdfAsPages(
       const logicalFromPdf = computeLogicalPageSize(
         baseViewport.width * (96 / 72),
         baseViewport.height * (96 / 72)
+      );
+
+      // Extract selectable text layer in logical coordinates before page cleanup
+      const textLayer = await extractPdfPageTextLayer(
+        pdfjsLib,
+        pdfPage,
+        baseViewport,
+        logicalFromPdf.width,
+        logicalFromPdf.height
       );
 
       // Render viewport scaled to crisp bitmap
@@ -144,6 +250,7 @@ export async function importPdfAsPages(
           sourceType: 'pdf',
           pageNumber: pageNum,
           opacity: 1,
+          ...(textLayer ? { textLayer } : {}),
         },
       });
     }
